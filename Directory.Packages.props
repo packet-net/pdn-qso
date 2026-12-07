@@ -12,7 +12,7 @@
          Packet.Ax25.Radio.Tait (from packet-net/packet.net) is AX.25 over the radio's FFSK
          modem in Transparent mode, built on it. Both AGPL-3.0-or-later. -->
     <PackageVersion Include="M0LTE.Tait.Ccdi" Version="0.4.0" />
-    <PackageVersion Include="Packet.Ax25.Radio.Tait" Version="0.54.0" />
+    <PackageVersion Include="Packet.Ax25.Radio.Tait" Version="0.56.0" />
     <!-- The frame log's store: the daemon writes SQLite, and Monitor writes the same schema
          so the existing tooling can read what this tool captured. MIT. -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
