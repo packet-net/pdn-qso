@@ -15,7 +15,7 @@
     <PackageVersion Include="Packet.Ax25.Radio.Tait" Version="0.56.0" />
     <!-- The frame log's store: the daemon writes SQLite, and Monitor writes the same schema
          so the existing tooling can read what this tool captured. MIT. -->
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- Pinned above what Microsoft.Data.Sqlite drags in (SQLitePCLRaw 2.1.12), because the
          2.1.x line carried GHSA-2m69-gcr7-jv3q up to 2.1.11 and still ships an older native
          amalgamation than the 3.x bundle's SQLite 3.53.4. Keep the pin. -->
