@@ -3,7 +3,7 @@ using M0LTE.Flex;
 using Packet.SoundModem.Modems;
 using PdnQso.Config;
 using PdnQso.Link.Devices;
-using PdnQso.Link.Host;
+using PdnQso.Link.Mhi;
 using PdnQso.Link.Tait;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
@@ -69,14 +69,14 @@ public static class FirstRunWizard
         bool tait = DeviceString.TryParse(config.Device, out DeviceString? parsed, out _)
             && parsed is TaitDeviceString;
         bool host = DeviceString.TryParse(config.Device, out parsed, out _)
-            && parsed is HostDeviceString;
+            && parsed is MhiDeviceString;
         string? mode = ChoiceDialog.Show(
             app,
             "Mode",
             tait
                 ? "The radio's own modem. Both ends have to be on the same one."
                 : host
-                    ? "The host-interface modem's over-air mode. Both ends have to be on the same one."
+                    ? "The MHI modem's over-air mode. Both ends have to be on the same one."
                     : "The modem. Both ends have to be on the same one.",
             tait
                 ? [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))]
@@ -169,8 +169,8 @@ public static class FirstRunWizard
             "Tait TM8100/TM8200, its own modem - put its serial port in the field below",
             "tait:/dev/ttyUSB0"));
         choices.Add(new Choice(
-            "Host-interface modem over serial - put its serial port in the field below",
-            "host:/dev/ttyACM0"));
+            "MHI modem over serial - put its serial port in the field below",
+            "mhi:/dev/ttyACM0"));
 
         return ChoiceDialog.Show(
             app,
@@ -181,7 +181,7 @@ public static class FirstRunWizard
             choices,
             initial,
             "An ALSA card, flex:<radio>[:slice][@station], ubersdr:<instance>, pipe:<in>,<out>[,<rate>], "
-            + "tait:<port>[,<baud>], or host:<port>[,<baud>].");
+            + "tait:<port>[,<baud>], or mhi:<port>[,<baud>].");
     }
 
     /// <summary>

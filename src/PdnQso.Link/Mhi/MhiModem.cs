@@ -3,17 +3,17 @@ using System.IO.Ports;
 using System.Text;
 using Packet.ModemHost;
 
-namespace PdnQso.Link.Host;
+namespace PdnQso.Link.Mhi;
 
 /// <summary>
-/// A modem speaking the version 2 serial host-interface profile, seen through Packet.ModemHost.
+/// A modem speaking the version 2 serial Modem Host Interface (MHI) profile, seen through Packet.ModemHost.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The wire profile is currently implemented by the NinoTNC native host firmware: COBS framed
 /// messages with a CRC-16/X.25 and a stop-and-wait reliable request/response session. This
 /// class turns it into the same <see cref="IPacketModem"/> contract that packet.net's other
-/// host-interface modems use, so a host does not need to know it is talking to a serial port.
+/// MHI modems use, so a host does not need to know it is talking to a serial port.
 /// </para>
 /// <para>
 /// Public calls are serialised by the driver. Events are raised on the serial reader thread,
@@ -22,7 +22,7 @@ namespace PdnQso.Link.Host;
 /// datagram and matched back to its event by the low 32 bits.
 /// </para>
 /// </remarks>
-public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
+public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
 {
     private readonly Stream _stream;
     private readonly IDisposable? _owner;
@@ -41,14 +41,14 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
     private uint _protocolFeatures;
     private uint _clockHz = 57_604;
     private int _ackTimeoutMs = 400;
-    private int _maxDatagram = HostWire.MaxDatagram;
+    private int _maxDatagram = MhiWire.MaxDatagram;
     private ushort _nextHostSeq = 1;
     private ushort _expectedModemSeq = 1;
     private ushort _lastAckedModemSeq;
     private RequestState? _pendingRequest;
     private string? _identity;
-    private string _modemName = "host-interface modem";
-    private string _modeName = "host-interface modem";
+    private string _modemName = "MHI modem";
+    private string _modeName = "MHI modem";
     private string _firmwareVersion = "";
     private int _bitRateBps = 1_200;
     private volatile bool _closed;
@@ -58,7 +58,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
     private uint _pingToken;
     private long _nowSecondsBits;
 
-    private SerialHostModem(
+    private MhiModem(
         Stream stream, IDisposable? owner, TimeProvider time, string clientName, TimeSpan helloTimeout)
     {
         _stream = stream;
@@ -69,16 +69,16 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         _reader = new Thread(ReadLoop)
         {
             IsBackground = true,
-            Name = "host-interface modem reader",
+            Name = "MHI modem reader",
         };
     }
 
-    /// <summary>Opens a serial port and starts a host-interface session.</summary>
+    /// <summary>Opens a serial port and starts an MHI session.</summary>
     /// <param name="portName">The serial device, e.g. <c>/dev/ttyACM0</c>.</param>
     /// <param name="baud">Serial rate, 57600 unless the firmware profile says otherwise.</param>
     /// <param name="timeProvider">Clock for the lease heartbeat.</param>
     /// <param name="cancellationToken">Cancels the open before the port is touched.</param>
-    public static Task<SerialHostModem> OpenAsync(
+    public static Task<MhiModem> OpenAsync(
         string portName, int baud = 57_600, TimeProvider? timeProvider = null,
         CancellationToken cancellationToken = default)
     {
@@ -110,29 +110,29 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
     /// <param name="timeProvider">Clock for the lease heartbeat.</param>
     /// <param name="clientName">Name sent in HELLO.</param>
     /// <param name="helloTimeout">How long to wait for HELLO_ACK.</param>
-    public static SerialHostModem Connect(
+    public static MhiModem Connect(
         Stream stream, IDisposable? owner = null, TimeProvider? timeProvider = null,
         string clientName = "pdn-qso", TimeSpan? helloTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var modem = new SerialHostModem(
+        var modem = new MhiModem(
             stream, owner, timeProvider ?? TimeProvider.System, clientName,
             helloTimeout ?? TimeSpan.FromSeconds(3));
         modem._reader.Start();
         try
         {
-            byte[] hello = HostWire.EncodeHello(clientName);
-            modem.WriteFrame(HostWire.MsgHello, hello);
+            byte[] hello = MhiWire.EncodeHello(clientName);
+            modem.WriteFrame(MhiWire.MsgHello, hello);
             if (!modem._helloSeen.Wait(modem._helloTimeout))
             {
-                throw new TimeoutException("no HELLO_ACK from the host interface");
+                throw new TimeoutException("no HELLO_ACK from the MHI modem");
             }
 
             lock (modem._stateLock)
             {
                 if (modem._closed)
                 {
-                    throw new InvalidOperationException("the host link closed during handshake");
+                    throw new InvalidOperationException("the MHI link closed during handshake");
                 }
             }
 
@@ -258,8 +258,8 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         }
 
         byte[] response = Request(
-            HostWire.MsgSetIdentity, HostWire.EncodeSetIdentity(callsign),
-            HostWire.MsgIdentityResponse);
+            MhiWire.MsgSetIdentity, MhiWire.EncodeSetIdentity(callsign),
+            MhiWire.MsgIdentityResponse);
         var reader = new WireReader(response);
         _ = reader.U16(); // corr_seq
         byte result = reader.U8();
@@ -316,11 +316,11 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         }
 
         uint wireTag = unchecked((uint)tag.Value);
-        byte[] payload = HostWire.EncodeSend(
+        byte[] payload = MhiWire.EncodeSend(
             datagram, to, from, wireTag, protocol,
             priority == SendPriority.Expedited, reportWanted);
         byte[] response = Request(
-            HostWire.MsgSend, payload, HostWire.MsgSendResponse);
+            MhiWire.MsgSend, payload, MhiWire.MsgSendResponse);
         var reader = new WireReader(response);
         _ = reader.U16(); // corr_seq
         byte result = reader.U8();
@@ -358,7 +358,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
 
         byte[] request = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(request, unchecked((uint)tag.Value));
-        return ParseCount(Request(HostWire.MsgCancelTag, request, HostWire.MsgCancelResponse));
+        return ParseCount(Request(MhiWire.MsgCancelTag, request, MhiWire.MsgCancelResponse));
     }
 
     /// <inheritdoc />
@@ -370,15 +370,15 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         }
 
         var request = new List<byte>(33);
-        HostWire.WriteAddress(request, address);
+        MhiWire.WriteAddress(request, address);
         return ParseCount(Request(
-            HostWire.MsgCancelAddress, [.. request], HostWire.MsgCancelResponse));
+            MhiWire.MsgCancelAddress, [.. request], MhiWire.MsgCancelResponse));
     }
 
     /// <inheritdoc />
     public IReadOnlyList<LinkStateEvent> Snapshot()
     {
-        byte[] response = Request(HostWire.MsgSnapshot, [], HostWire.MsgSnapshotResponse);
+        byte[] response = Request(MhiWire.MsgSnapshot, [], MhiWire.MsgSnapshotResponse);
         var reader = new WireReader(response);
         _ = reader.U16(); // corr_seq
         int count = reader.U8();
@@ -474,7 +474,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
                 _pendingRequest = state;
             }
 
-            byte[] frame = HostWire.EncodeFrame(messageType, payload, seq);
+            byte[] frame = MhiWire.EncodeFrame(messageType, payload, seq);
             try
             {
                 WriteRaw(frame);
@@ -491,7 +491,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
                     if (remaining <= TimeSpan.Zero)
                     {
                         throw new TimeoutException(
-                            $"no response to wire message 0x{messageType:X2} from the host-interface modem");
+                            $"no response to wire message 0x{messageType:X2} from the MHI modem");
                     }
 
                     TimeSpan wait = remaining < ackWait ? remaining : ackWait;
@@ -512,7 +512,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
                             }
 
                             throw new TimeoutException(
-                                $"no response to wire message 0x{messageType:X2} from the host-interface modem");
+                                $"no response to wire message 0x{messageType:X2} from the MHI modem");
                         }
 
                         break;
@@ -595,7 +595,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(payload, _pingToken);
         try
         {
-            WriteFrame(HostWire.MsgPing, payload);
+            WriteFrame(MhiWire.MsgPing, payload);
         }
         catch (IOException)
         {
@@ -609,7 +609,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
 
     private void QueryModeMetadataBestEffort()
     {
-        if ((_protocolFeatures & HostWire.FeatureMetadata) == 0)
+        if ((_protocolFeatures & MhiWire.FeatureMetadata) == 0)
         {
             return;
         }
@@ -617,9 +617,9 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         try
         {
             byte[] response = Request(
-                HostWire.MsgMetaGet,
-                HostWire.EncodeMetaGet(0x0100, 0x0103),
-                HostWire.MsgMetaList);
+                MhiWire.MsgMetaGet,
+                MhiWire.EncodeMetaGet(0x0100, 0x0103),
+                MhiWire.MsgMetaList);
             var reader = new WireReader(response);
             _ = reader.U16(); // corr_seq
             int count = reader.U16();
@@ -643,13 +643,13 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         }
         catch (Exception e) when (e is TimeoutException or FormatException or InvalidOperationException or IOException)
         {
-            // Metadata is optional; the host interface still works with the fallback names.
+            // Metadata is optional; the MHI session still works with the fallback names.
         }
     }
 
     private void WriteFrame(byte messageType, ReadOnlySpan<byte> payload, ushort seq = 0, ushort ack = 0)
     {
-        WriteRaw(HostWire.EncodeFrame(messageType, payload, seq, ack));
+        WriteRaw(MhiWire.EncodeFrame(messageType, payload, seq, ack));
     }
 
     private void WriteRaw(byte[] frame)
@@ -676,14 +676,14 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         if (failure is not null)
         {
             CloseCore();
-            throw new IOException("the host-interface connection could not be written", failure);
+            throw new IOException("the MHI connection could not be written", failure);
         }
     }
 
     private void ReadLoop()
     {
         byte[] buffer = new byte[1024];
-        var chunk = new List<byte>(HostWire.MaxDecodedFrame + 16);
+        var chunk = new List<byte>(MhiWire.MaxDecodedFrame + 16);
         bool overflow = false;
         try
         {
@@ -711,8 +711,8 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
                             {
                                 try
                                 {
-                                    byte[] decoded = HostWire.CobsDecode([.. chunk]);
-                                    if (HostWire.TryDecodeFrame(decoded, out WireMessage message))
+                                    byte[] decoded = MhiWire.CobsDecode([.. chunk]);
+                                    if (MhiWire.TryDecodeFrame(decoded, out WireMessage message))
                                     {
                                         Dispatch(message);
                                     }
@@ -729,7 +729,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
                             overflow = false;
                         }
                     }
-                    else if (chunk.Count < HostWire.MaxDecodedFrame + 8)
+                    else if (chunk.Count < MhiWire.MaxDecodedFrame + 8)
                     {
                         chunk.Add(b);
                     }
@@ -756,18 +756,18 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
             return;
         }
 
-        if (message.Type is HostWire.MsgHello)
+        if (message.Type is MhiWire.MsgHello)
         {
             return;
         }
 
-        if (message.Type == HostWire.MsgHelloAck)
+        if (message.Type == MhiWire.MsgHelloAck)
         {
             HandleHelloAck(message.Payload);
             return;
         }
 
-        if (message.Type == HostWire.MsgAck)
+        if (message.Type == MhiWire.MsgAck)
         {
             lock (_stateLock)
             {
@@ -780,13 +780,13 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
             return;
         }
 
-        if (message.Type == HostWire.MsgPong)
+        if (message.Type == MhiWire.MsgPong)
         {
             HandlePong(message.Payload);
             return;
         }
 
-        if (message.Type == HostWire.MsgError)
+        if (message.Type == MhiWire.MsgError)
         {
             return;
         }
@@ -814,7 +814,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
 
         if (accepted || duplicate)
         {
-            WriteFrame(HostWire.MsgAck, [], ack: message.Seq);
+            WriteFrame(MhiWire.MsgAck, [], ack: message.Seq);
         }
 
         if (!accepted)
@@ -824,36 +824,36 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
 
         switch (message.Type)
         {
-            case HostWire.MsgIdentityResponse:
-            case HostWire.MsgSendResponse:
-            case HostWire.MsgCancelResponse:
-            case HostWire.MsgSnapshotResponse:
-            case HostWire.MsgConfigResponse:
-            case HostWire.MsgMetaList:
+            case MhiWire.MsgIdentityResponse:
+            case MhiWire.MsgSendResponse:
+            case MhiWire.MsgCancelResponse:
+            case MhiWire.MsgSnapshotResponse:
+            case MhiWire.MsgConfigResponse:
+            case MhiWire.MsgMetaList:
                 CompleteRequest(message.Payload);
                 break;
-            case HostWire.MsgTransmitted:
+            case MhiWire.MsgTransmitted:
                 HandleTransmitted(message.Payload);
                 break;
-            case HostWire.MsgDropped:
+            case MhiWire.MsgDropped:
                 HandleDropped(message.Payload);
                 break;
-            case HostWire.MsgReceived:
+            case MhiWire.MsgReceived:
                 HandleReceived(message.Payload);
                 break;
-            case HostWire.MsgLinkState:
+            case MhiWire.MsgLinkState:
                 HandleLinkState(message.Payload);
                 break;
-            case HostWire.MsgChannelBusy:
+            case MhiWire.MsgChannelBusy:
                 HandleChannelBusy(message.Payload);
                 break;
-            case HostWire.MsgCongestion:
+            case MhiWire.MsgCongestion:
                 HandleCongestion(message.Payload);
                 break;
-            case HostWire.MsgOccupancy:
+            case MhiWire.MsgOccupancy:
                 HandleOccupancy(message.Payload);
                 break;
-            case HostWire.MsgClosed:
+            case MhiWire.MsgClosed:
                 if (message.Payload.Length != 0)
                 {
                     break;
@@ -868,7 +868,7 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
     {
         var reader = new WireReader(payload);
         byte selected = reader.U8();
-        if (selected != HostWire.Version)
+        if (selected != MhiWire.Version)
         {
             throw new FormatException($"unsupported selected protocol version {selected}");
         }
@@ -886,9 +886,9 @@ public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
         string firmwareVersion = Encoding.UTF8.GetString(reader.Take(versionLength));
         reader.RequireEnd();
 
-        _maxDatagram = maxDatagram is > 0 and <= HostWire.MaxDatagram
+        _maxDatagram = maxDatagram is > 0 and <= MhiWire.MaxDatagram
             ? maxDatagram
-            : HostWire.MaxDatagram;
+            : MhiWire.MaxDatagram;
         _clockHz = clockHz == 0 ? 57_604u : clockHz;
         _capabilities = MapCapabilities(capabilityBits);
         _protocolFeatures = features;

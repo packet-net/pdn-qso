@@ -5,7 +5,7 @@ using Packet.SoundModem.Modems;
 using PdnQso.Link;
 using PdnQso.Link.Chat;
 using PdnQso.Link.Devices;
-using PdnQso.Link.Host;
+using PdnQso.Link.Mhi;
 using PdnQso.Link.Fountain;
 using PdnQso.Link.Tait;
 using PdnQso.Link.Transfer;
@@ -33,14 +33,14 @@ namespace PdnQso.Config;
 /// </remarks>
 public sealed record QsoConfig
 {
-    /// <summary>The device string: an ALSA card, <c>flex:</c>, <c>ubersdr:</c>, <c>pipe:</c>, <c>tait:</c> or <c>host:</c>.</summary>
+    /// <summary>The device string: an ALSA card, <c>flex:</c>, <c>ubersdr:</c>, <c>pipe:</c>, <c>tait:</c> or <c>mhi:</c>.</summary>
     public string Device { get; init; } = "default";
 
     /// <summary>This station's callsign, <c>CALL</c> or <c>CALL-SSID</c>.</summary>
     public string Callsign { get; init; } = "";
 
     /// <summary>The modem mode, from <c>ModemCatalog.AllModes</c>, or one of the Tait radio's
-    /// own (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On a <c>host:</c> device it is
+    /// own (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On an <c>mhi:</c> device it is
     /// the modem's over-air mode, using the same pdn-soundmodem mode names.</summary>
     public string Mode { get; init; } = "bpsk300";
 
@@ -235,14 +235,14 @@ public sealed record QsoConfig
     /// </summary>
     [JsonIgnore]
     public double? ResolvedAudioCentreHz =>
-        IsHostDevice || !ModemCatalog.IsKnown(Mode) || !ModemCatalog.AcceptsCentreFrequency(Mode)
+        IsMhiDevice || !ModemCatalog.IsKnown(Mode) || !ModemCatalog.AcceptsCentreFrequency(Mode)
             ? null
             : AudioCentreHz ?? ModemCatalog.DefaultCentreFrequencyFor(Mode);
 
     [JsonIgnore]
-    private bool IsHostDevice =>
+    private bool IsMhiDevice =>
         DeviceString.TryParse(Device, out DeviceString? device, out _)
-        && device is HostDeviceString;
+        && device is MhiDeviceString;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -325,7 +325,7 @@ public sealed record QsoConfig
             problems.Add($"Device: {deviceError}");
         }
 
-        if (device is HostDeviceString)
+        if (device is MhiDeviceString)
         {
             if (!ModemCatalog.IsKnown(Mode))
             {
@@ -337,7 +337,7 @@ public sealed record QsoConfig
             else if (AudioCentreHz is not null)
             {
                 problems.Add(
-                    "Audio centre: a host-interface modem has no audio path. Leave it blank.");
+                    "Audio centre: an MHI modem has no audio path. Leave it blank.");
             }
         }
         else if (TaitModes.IsTait(Mode))
@@ -580,10 +580,10 @@ public sealed record QsoConfig
             : options;
     }
 
-    /// <summary>The serial host-interface modem this config names, or null when it is not one.</summary>
-    public SerialHostSettings? ToSerialHostSettings() =>
-        DeviceString.TryParse(Device, out DeviceString? device, out _) && device is HostDeviceString host
-            ? new SerialHostSettings { PortName = host.Port, BaudRate = host.Baud }
+    /// <summary>The MHI serial modem this config names, or null when it is not one.</summary>
+    public MhiSettings? ToMhiSettings() =>
+        DeviceString.TryParse(Device, out DeviceString? device, out _) && device is MhiDeviceString mhi
+            ? new MhiSettings { PortName = mhi.Port, BaudRate = mhi.Baud }
             : null;
 
     /// <summary>The Tait radio this config names, or null when the device is not one.</summary>

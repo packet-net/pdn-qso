@@ -2,16 +2,16 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Threading.Channels;
 using Packet.ModemHost;
-using PdnQso.Link.Host;
+using PdnQso.Link.Mhi;
 
 namespace PdnQso.Tests.Host;
 
 /// <summary>
-/// The host-interface driver over an in-memory wire peer that speaks the firmware side
+/// The MHI driver over an in-memory wire peer that speaks the firmware side
 /// of the version 2 protocol: handshake, metadata, identity, a send with its outcome, an
 /// inbound datagram and the link-closed lifetime sequence.
 /// </summary>
-public class SerialHostModemTests
+public class MhiModemTests
 {
     private sealed class LinkedStream : Stream
     {
@@ -114,7 +114,7 @@ public class SerialHostModemTests
             _server = new LinkedStream();
             _client.Peer = _server;
             _server.Peer = _client;
-            _thread = new Thread(Run) { IsBackground = true, Name = "fake host-interface peer" };
+            _thread = new Thread(Run) { IsBackground = true, Name = "fake MHI peer" };
             _thread.Start();
         }
 
@@ -134,12 +134,12 @@ public class SerialHostModemTests
             payload.Add((byte)(datagram.Length & 0xFF));
             payload.Add((byte)(datagram.Length >> 8));
             payload.AddRange(datagram);
-            SendReliable(HostWire.MsgReceived, [.. payload]);
+            SendReliable(MhiWire.MsgReceived, [.. payload]);
         }
 
-        public void SendBusy(bool busy) => SendReliable(HostWire.MsgChannelBusy, [(byte)(busy ? 1 : 0)]);
+        public void SendBusy(bool busy) => SendReliable(MhiWire.MsgChannelBusy, [(byte)(busy ? 1 : 0)]);
 
-        public void SendClose() => SendReliable(HostWire.MsgClosed, []);
+        public void SendClose() => SendReliable(MhiWire.MsgClosed, []);
 
         private void SendReliable(byte type, byte[] payload)
         {
@@ -147,7 +147,7 @@ public class SerialHostModemTests
             {
                 ushort seq = _modemSeq;
                 _modemSeq = (ushort)(_modemSeq == 0xFFFF ? 1 : _modemSeq + 1);
-                _server.Write(HostWire.EncodeFrame(type, payload, seq));
+                _server.Write(MhiWire.EncodeFrame(type, payload, seq));
             }
         }
 
@@ -155,7 +155,7 @@ public class SerialHostModemTests
         {
             lock (_writeLock)
             {
-                _server.Write(HostWire.EncodeFrame(type, payload, ack: ack));
+                _server.Write(MhiWire.EncodeFrame(type, payload, ack: ack));
             }
         }
 
@@ -198,37 +198,37 @@ public class SerialHostModemTests
 
         private void HandleFrame(byte[] encoded)
         {
-            byte[] decoded = HostWire.CobsDecode(encoded);
-            HostWire.TryDecodeFrame(decoded, out WireMessage msg).Should().BeTrue();
+            byte[] decoded = MhiWire.CobsDecode(encoded);
+            MhiWire.TryDecodeFrame(decoded, out WireMessage msg).Should().BeTrue();
             switch (msg.Type)
             {
-                case HostWire.MsgHello:
-                    SendUnsequenced(HostWire.MsgHelloAck, HelloAck());
+                case MhiWire.MsgHello:
+                    SendUnsequenced(MhiWire.MsgHelloAck, HelloAck());
                     break;
-                case HostWire.MsgAck:
-                case HostWire.MsgPong:
+                case MhiWire.MsgAck:
+                case MhiWire.MsgPong:
                     break;
-                case HostWire.MsgPing:
+                case MhiWire.MsgPing:
                     byte[] pong = new byte[12];
                     msg.Payload.CopyTo(pong, 0);
                     BinaryPrimitives.WriteUInt64LittleEndian(pong.AsSpan(4), 123_456);
-                    SendUnsequenced(HostWire.MsgPong, pong);
+                    SendUnsequenced(MhiWire.MsgPong, pong);
                     break;
-                case HostWire.MsgSetIdentity:
+                case MhiWire.MsgSetIdentity:
                     HandleIdentity(msg);
                     break;
-                case HostWire.MsgSend:
+                case MhiWire.MsgSend:
                     HandleSend(msg);
                     break;
-                case HostWire.MsgMetaGet:
+                case MhiWire.MsgMetaGet:
                     HandleMetaGet(msg);
                     break;
-                case HostWire.MsgCancelTag:
-                case HostWire.MsgCancelAddress:
-                    SendReliable(HostWire.MsgCancelResponse, Response(msg.Seq, [0, 0]));
+                case MhiWire.MsgCancelTag:
+                case MhiWire.MsgCancelAddress:
+                    SendReliable(MhiWire.MsgCancelResponse, Response(msg.Seq, [0, 0]));
                     break;
-                case HostWire.MsgSnapshot:
-                    SendReliable(HostWire.MsgSnapshotResponse, Response(msg.Seq, [0]));
+                case MhiWire.MsgSnapshot:
+                    SendReliable(MhiWire.MsgSnapshotResponse, Response(msg.Seq, [0]));
                     break;
             }
         }
@@ -277,7 +277,7 @@ public class SerialHostModemTests
 
         private void HandleIdentity(WireMessage msg)
         {
-            SendUnsequenced(HostWire.MsgAck, [], ack: msg.Seq);
+            SendUnsequenced(MhiWire.MsgAck, [], ack: msg.Seq);
             byte result;
             int length = msg.Payload[0];
             string callsign = Encoding.ASCII.GetString(msg.Payload, 1, length);
@@ -291,12 +291,12 @@ public class SerialHostModemTests
                 result = Identity == callsign ? (byte)0 : (byte)2;
             }
 
-            SendReliable(HostWire.MsgIdentityResponse, Response(msg.Seq, [result]));
+            SendReliable(MhiWire.MsgIdentityResponse, Response(msg.Seq, [result]));
         }
 
         private void HandleMetaGet(WireMessage msg)
         {
-            SendUnsequenced(HostWire.MsgAck, [], ack: msg.Seq);
+            SendUnsequenced(MhiWire.MsgAck, [], ack: msg.Seq);
             byte[] mode = "test mode"u8.ToArray();
             var items = new List<byte>();
             AddU16(items, 2);
@@ -312,12 +312,12 @@ public class SerialHostModemTests
             byte[] response = new byte[2 + items.Count];
             BinaryPrimitives.WriteUInt16LittleEndian(response, msg.Seq);
             items.CopyTo(response.AsSpan(2));
-            SendReliable(HostWire.MsgMetaList, response);
+            SendReliable(MhiWire.MsgMetaList, response);
         }
 
         private void HandleSend(WireMessage msg)
         {
-            SendUnsequenced(HostWire.MsgAck, [], ack: msg.Seq);
+            SendUnsequenced(MhiWire.MsgAck, [], ack: msg.Seq);
             ReadOnlySpan<byte> p = msg.Payload;
             _lastTag = BinaryPrimitives.ReadUInt32LittleEndian(p);
             LastProtocol = p[5];
@@ -330,7 +330,7 @@ public class SerialHostModemTests
             byte[] response = new byte[3];
             BinaryPrimitives.WriteUInt16LittleEndian(response, msg.Seq);
             response[2] = 0;
-            SendReliable(HostWire.MsgSendResponse, response);
+            SendReliable(MhiWire.MsgSendResponse, response);
             if (!HoldTransmit)
             {
                 SendTransmitted(_lastTag, _lastTo, LastProtocol);
@@ -343,13 +343,13 @@ public class SerialHostModemTests
         {
             var payload = new List<byte>();
             AddU32(payload, tag);
-            HostWire.WriteAddress(payload, to);
+            MhiWire.WriteAddress(payload, to);
             AddU32(payload, 1);
             AddU16(payload, 9);
             AddU32(payload, 600);
             AddU64(payload, 57_604);
             AddU64(payload, 14_401);
-            SendReliable(HostWire.MsgTransmitted, [.. payload]);
+            SendReliable(MhiWire.MsgTransmitted, [.. payload]);
         }
 
         private static void AddU64(List<byte> output, ulong value)
@@ -393,7 +393,7 @@ public class SerialHostModemTests
     public async Task Connect_Negotiates_Metadata_And_Identity_And_Sends_With_An_Outcome()
     {
         using var peer = new FakeFirmwarePeer();
-        using var modem = SerialHostModem.Connect(peer.ClientStream, clientName: "pdn-qso");
+        using var modem = MhiModem.Connect(peer.ClientStream, clientName: "pdn-qso");
 
         modem.Capabilities.ExactTransmitted.Should().BeTrue();
         modem.Capabilities.Cancel.Should().BeTrue();
@@ -431,7 +431,7 @@ public class SerialHostModemTests
     public async Task Received_Busy_And_Close_Are_Raised_Through_The_Contract()
     {
         using var peer = new FakeFirmwarePeer();
-        using var modem = SerialHostModem.Connect(peer.ClientStream);
+        using var modem = MhiModem.Connect(peer.ClientStream);
         modem.SetIdentity("M0LTE-7").Should().Be(IdentityResult.Accepted);
 
         var received = new TaskCompletionSource<ReceivedEvent>(TaskCreationOptions.RunContinuationsAsynchronously);

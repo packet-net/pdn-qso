@@ -2,17 +2,17 @@ using System.Buffers.Binary;
 using System.Text;
 using Packet.ModemHost;
 
-namespace PdnQso.Link.Host;
+namespace PdnQso.Link.Mhi;
 
 /// <summary>
-/// Framing and message codec for the version 2 serial host-interface wire profile.
+/// Framing and message codec for the version 2 serial profile of the Modem Host Interface (MHI).
 /// </summary>
 /// <remarks>
 /// The wire protocol is COBS framed with a CRC-16/X.25 over a 9-byte header, payload and the
 /// CRC itself. This class is the byte-level half only: frames, addresses and the fixed fields
-/// of the session messages. The session state machine lives in <see cref="SerialHostModem"/>.
+/// of the session messages. The session state machine lives in <see cref="MhiModem"/>.
 /// </remarks>
-public static class HostWire
+public static class MhiWire
 {
     /// <summary>The wire protocol version this client speaks.</summary>
     public const byte Version = 2;
@@ -23,7 +23,7 @@ public static class HostWire
     /// <summary>Largest decoded frame accepted by the modem profile.</summary>
     public const int MaxDecodedFrame = 640;
 
-    /// <summary>Largest datagram the version 2 serial host profile carries.</summary>
+    /// <summary>Largest datagram the version 2 serial MHI profile carries.</summary>
     public const int MaxDatagram = 512;
 
     /// <summary>Host feature bit: metadata requests are available.</summary>

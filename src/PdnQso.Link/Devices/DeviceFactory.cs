@@ -62,8 +62,8 @@ public static class DeviceFactory
                 $"'{device.Text}' is a Tait radio, which has no audio to open: it runs the tait-* "
                 + "modes as a station of its own",
                 nameof(device)),
-            HostDeviceString => throw new ArgumentException(
-                $"'{device.Text}' is a host-interface modem, which has no audio to open: it "
+            MhiDeviceString => throw new ArgumentException(
+                $"'{device.Text}' is an MHI modem, which has no audio to open: it "
                 + "runs its over-air mode as a station of its own",
                 nameof(device)),
             _ => throw new ArgumentException($"'{device.Text}' is not a device this tool opens", nameof(device)),

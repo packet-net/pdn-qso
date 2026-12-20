@@ -1,7 +1,7 @@
 using Packet.ModemHost;
 using Packet.SoundModem.Modems;
 using PdnQso.Link;
-using PdnQso.Link.Host;
+using PdnQso.Link.Mhi;
 using PdnQso.Tests.Time;
 
 namespace PdnQso.Tests.Host;
@@ -11,7 +11,7 @@ namespace PdnQso.Tests.Host;
 /// out as protocol 0 datagrams, received datagrams come back as raw frames, the channel gate
 /// holds sends while busy, and a drop or close faults a waiting send.
 /// </summary>
-public class HostModemStationTests
+public class MhiStationTests
 {
     private static StationOptions Options(string callsign = "M0LTE-7") => new()
     {
@@ -94,12 +94,12 @@ public class HostModemStationTests
         public IReadOnlyList<LinkStateEvent> Snapshot() => [];
     }
 
-    private static async Task<(HostModemStation Station, FakeModem Modem)> MakeAsync(
+    private static async Task<(MhiStation Station, FakeModem Modem)> MakeAsync(
         FakeModem? modem = null, TimeProvider? time = null, bool canTransmit = true)
     {
         var fake = modem ?? new FakeModem();
-        var station = new HostModemStation(
-            Options(), fake, "qpsk600", "host:/dev/ttyACM0", canTransmit, timeProvider: time,
+        var station = new MhiStation(
+            Options(), fake, "qpsk600", "mhi:/dev/ttyACM0", canTransmit, timeProvider: time,
             maxFrameBytes: 512, bitRateBps: 600);
         station.Start();
         await Task.CompletedTask;
@@ -109,7 +109,7 @@ public class HostModemStationTests
     [Fact]
     public async Task A_Link_Frame_Goes_Out_As_Protocol_Zero_With_Ax25_Addresses_And_Is_Shown_After_Completion()
     {
-        (HostModemStation station, FakeModem modem) = await MakeAsync();
+        (MhiStation station, FakeModem modem) = await MakeAsync();
         await using var owned = station;
         LinkFrame? shown = null;
         station.FrameTransmitted += (frame, _) => shown = frame;
@@ -131,7 +131,7 @@ public class HostModemStationTests
     [Fact]
     public async Task A_Received_Datagram_Is_Logged_And_Raises_Raw_And_Decoded_Frame_Events()
     {
-        (HostModemStation station, FakeModem modem) = await MakeAsync();
+        (MhiStation station, FakeModem modem) = await MakeAsync();
         await using var owned = station;
         byte[] raw = new LinkFrame("G0OLD-1", LinkFrameType.Chat, 3, "59"u8).Encode();
         var rawHeard = new List<(byte[] Frame, FrameQuality Quality)>();
@@ -154,7 +154,7 @@ public class HostModemStationTests
     public async Task A_Busy_Channel_Holds_The_Send_Until_The_Modem_Reports_Clear()
     {
         var clock = new VirtualClock();
-        (HostModemStation station, FakeModem modem) = await MakeAsync(time: clock);
+        (MhiStation station, FakeModem modem) = await MakeAsync(time: clock);
         await using var owned = station;
         modem.SetBusy(true);
 
@@ -171,7 +171,7 @@ public class HostModemStationTests
     public async Task A_Dropped_Or_Closed_Transmission_Faults_The_Send()
     {
         var modem = new FakeModem { AutoTransmit = false };
-        (HostModemStation station, FakeModem fake) = await MakeAsync(modem);
+        (MhiStation station, FakeModem fake) = await MakeAsync(modem);
         await using var owned = station;
 
         Task send = station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "lost"u8));
@@ -185,7 +185,7 @@ public class HostModemStationTests
     public async Task A_Refused_Send_Is_Reported_Without_Hanging_Or_Leaving_A_Waiter()
     {
         var modem = new FakeModem { FailSendWithQueueFull = true };
-        (HostModemStation station, _) = await MakeAsync(modem);
+        (MhiStation station, _) = await MakeAsync(modem);
         await using var owned = station;
 
         Func<Task> act = () => station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "full"u8));
@@ -198,7 +198,7 @@ public class HostModemStationTests
     public async Task Monitor_Only_Locks_The_Transmitter_Out()
     {
         var modem = new FakeModem();
-        (HostModemStation station, _) = await MakeAsync(modem, canTransmit: false);
+        (MhiStation station, _) = await MakeAsync(modem, canTransmit: false);
         await using var owned = station;
 
         Func<Task> act = () => station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "no"u8));
@@ -210,13 +210,13 @@ public class HostModemStationTests
     [Fact]
     public async Task There_Is_No_Soundmodem_Underneath_And_Air_Time_Uses_The_Bit_Rate()
     {
-        (HostModemStation station, _) = await MakeAsync();
+        (MhiStation station, _) = await MakeAsync();
         await using var owned = station;
 
         station.Modem.Should().BeNull();
         station.Power.CanSet.Should().BeFalse();
         station.Mode.Should().Be("qpsk600");
-        station.DeviceName.Should().Be("host:/dev/ttyACM0");
+        station.DeviceName.Should().Be("mhi:/dev/ttyACM0");
         station.EstimateAirTime(100).Should().BeGreaterThan(TimeSpan.FromSeconds(1));
     }
 }

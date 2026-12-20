@@ -109,7 +109,7 @@ public sealed class PerfRun(TimeProvider? timeProvider = null)
 
     /// <summary>
     /// The sending half of a stream run, for a station with no <see cref="IModem"/> to
-    /// measure a burst with - a Tait radio or a host-interface modem - so the caller says how
+    /// measure a burst with - a Tait radio or an MHI modem - so the caller says how
     /// long one frame takes on air instead.
     /// </summary>
     /// <param name="station">The sending station.</param>

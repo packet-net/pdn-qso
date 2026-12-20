@@ -3,10 +3,10 @@ using Packet.SoundModem.Modems;
 using PdnQso.Link.Devices;
 using PdnQso.Link.Logging;
 
-namespace PdnQso.Link.Host;
+namespace PdnQso.Link.Mhi;
 
 /// <summary>
-/// A station whose modem speaks the Packet.ModemHost host interface contract.
+/// A station whose modem speaks the Modem Host Interface (MHI) through Packet.ModemHost.
 /// </summary>
 /// <remarks>
 /// The station owns the transmit queue and the channel gate exactly as the audio and Tait
@@ -15,7 +15,7 @@ namespace PdnQso.Link.Host;
 /// <see cref="IModem"/>, so <see cref="Modem"/> is null and Perf uses
 /// <see cref="EstimateAirTime"/>.
 /// </remarks>
-public sealed class HostModemStation : IStation, IAirTimeSource
+public sealed class MhiStation : IStation, IAirTimeSource
 {
     private readonly StationOptions _options;
     private readonly IPacketModem _modem;
@@ -34,7 +34,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     private bool _started;
     private bool _disposed;
 
-    /// <summary>Builds a station over an already connected host-interface modem.</summary>
+    /// <summary>Builds a station over an already connected MHI modem.</summary>
     /// <param name="options">Callsign and channel patience.</param>
     /// <param name="modem">The modem; the station owns it and disposes it.</param>
     /// <param name="mode">The over-air mode, e.g. <c>qpsk600</c>.</param>
@@ -44,10 +44,10 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     /// <param name="timeProvider">Clock for the busy wait.</param>
     /// <param name="maxFrameBytes">Largest AX.25 frame the modem carries.</param>
     /// <param name="bitRateBps">The modem's bit rate, for the Perf air-time estimate.</param>
-    public HostModemStation(
+    public MhiStation(
         StationOptions options, IPacketModem modem, string mode, string deviceName, bool canTransmit = true,
         FrameLogWriter? frameLog = null, TimeProvider? timeProvider = null,
-        int maxFrameBytes = HostWire.MaxDatagram, int bitRateBps = 1_200)
+        int maxFrameBytes = MhiWire.MaxDatagram, int bitRateBps = 1_200)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(modem);
@@ -67,21 +67,21 @@ public sealed class HostModemStation : IStation, IAirTimeSource
         Callsign = new LinkFrame(options.Callsign, LinkFrameType.Hello, 0).Source;
     }
 
-    /// <summary>Opens a serial host-interface modem and builds a station over it.</summary>
+    /// <summary>Opens a serial MHI modem and builds a station over it.</summary>
     /// <param name="options">Callsign and channel patience.</param>
     /// <param name="mode">The over-air mode the firmware image runs, e.g. <c>qpsk600</c>.</param>
     /// <param name="settings">Serial port and rate.</param>
     /// <param name="canTransmit">False to lock the transmitter out.</param>
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
     /// <param name="cancellationToken">Cancels the open before the port is touched.</param>
-    public static async Task<HostModemStation> OpenAsync(
-        StationOptions options, string mode, SerialHostSettings settings, bool canTransmit = true,
+    public static async Task<MhiStation> OpenAsync(
+        StationOptions options, string mode, MhiSettings settings, bool canTransmit = true,
         FrameLogWriter? frameLog = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(mode);
         ArgumentNullException.ThrowIfNull(settings);
-        SerialHostModem modem = await SerialHostModem
+        MhiModem modem = await MhiModem
             .OpenAsync(settings.PortName, settings.BaudRate, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         try
@@ -93,11 +93,11 @@ public sealed class HostModemStation : IStation, IAirTimeSource
                     identity == IdentityResult.Different
                         ? $"the modem at {settings.PortName} is already set to another callsign; "
                           + "use that callsign or reset the board"
-                        : $"'{options.Callsign}' is not a valid host-interface identity");
+                        : $"'{options.Callsign}' is not a valid MHI identity");
             }
 
-            return new HostModemStation(
-                options, modem, mode, $"host:{settings.PortName}", canTransmit, frameLog,
+            return new MhiStation(
+                options, modem, mode, $"mhi:{settings.PortName}", canTransmit, frameLog,
                 maxFrameBytes: modem.MaxDatagramBytes, bitRateBps: modem.BitRateBps);
         }
         catch

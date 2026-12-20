@@ -4,7 +4,7 @@ using PdnQso.Config;
 using PdnQso.Link;
 using PdnQso.Link.Audio;
 using PdnQso.Link.Devices;
-using PdnQso.Link.Host;
+using PdnQso.Link.Mhi;
 using PdnQso.Link.Logging;
 using PdnQso.Link.Tait;
 
@@ -108,7 +108,7 @@ public sealed class StationHost : IAsyncDisposable
                 return;
             }
 
-            if (config.ToSerialHostSettings() is SerialHostSettings hostSettings)
+            if (config.ToMhiSettings() is MhiSettings hostSettings)
             {
                 await StartHostAsync(config, hostSettings, cancellationToken).ConfigureAwait(false);
                 return;
@@ -207,18 +207,18 @@ public sealed class StationHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Brings up a station on a serial host-interface modem. No audio device, no power control
+    /// Brings up a station on a serial MHI modem. No audio device, no power control
     /// and no Morse ident: the modem keys and modulates itself and the firmware image fixes the
     /// over-air mode.
     /// </summary>
     private async Task StartHostAsync(
-        QsoConfig config, SerialHostSettings settings, CancellationToken cancellationToken)
+        QsoConfig config, MhiSettings settings, CancellationToken cancellationToken)
     {
         _frameLog = config.ResolvedFrameLogPath is string logPath ? FrameLogWriter.Open(logPath) : null;
-        HostModemStation station;
+        MhiStation station;
         try
         {
-            station = await HostModemStation
+            station = await MhiStation
                 .OpenAsync(
                     config.ToStationOptions(), config.Mode, settings, canTransmit: !MonitorOnly,
                     _frameLog, cancellationToken)

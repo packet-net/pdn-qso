@@ -1,7 +1,7 @@
-namespace PdnQso.Link.Host;
+namespace PdnQso.Link.Mhi;
 
-/// <summary>Where a serial host-interface modem is and how its serial port is set up.</summary>
-public sealed record SerialHostSettings
+/// <summary>Where a serial MHI modem is and how its serial port is set up.</summary>
+public sealed record MhiSettings
 {
     /// <summary>The serial device.</summary>
     public required string PortName { get; init; }

@@ -141,23 +141,23 @@ public class DeviceStringTests
     }
 
     [Theory]
-    [InlineData("host:/dev/ttyACM0", "/dev/ttyACM0", 57600)]
-    [InlineData("host:/dev/serial/by-id/usb-Microchip-if00,115200",
+    [InlineData("mhi:/dev/ttyACM0", "/dev/ttyACM0", 57600)]
+    [InlineData("mhi:/dev/serial/by-id/usb-Microchip-if00,115200",
         "/dev/serial/by-id/usb-Microchip-if00", 115200)]
     public void A_Host_Modem_Is_Its_Serial_Port_And_Rate(string text, string port, int baud)
     {
-        var device = (HostDeviceString)DeviceString.Parse(text);
+        var device = (MhiDeviceString)DeviceString.Parse(text);
 
-        device.Kind.Should().Be(DeviceKind.Host);
+        device.Kind.Should().Be(DeviceKind.Mhi);
         device.Port.Should().Be(port);
         device.Baud.Should().Be(baud);
         device.CanTransmit.Should().BeTrue();
     }
 
     [Theory]
-    [InlineData("host:", "not a host-interface modem")]
-    [InlineData("host:/dev/ttyACM0,fast", "not a serial rate")]
-    [InlineData("host:/dev/ttyACM0,0", "not a serial rate")]
+    [InlineData("mhi:", "not an MHI modem")]
+    [InlineData("mhi:/dev/ttyACM0,fast", "not a serial rate")]
+    [InlineData("mhi:/dev/ttyACM0,0", "not a serial rate")]
     public void A_Host_Modem_With_No_Port_Or_A_Bad_Rate_Is_Refused(string text, string says)
     {
         DeviceString.TryParse(text, out _, out string? error).Should().BeFalse();

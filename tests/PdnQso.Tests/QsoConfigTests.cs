@@ -1,7 +1,7 @@
 using PdnQso.Config;
 using PdnQso.Link.Chat;
 using PdnQso.Link.Devices;
-using PdnQso.Link.Host;
+using PdnQso.Link.Mhi;
 using PdnQso.Link.Tait;
 using PdnQso.Link.Transfer;
 
@@ -326,9 +326,9 @@ public class QsoConfigTests : IDisposable
         read.PerfCsvPath.Should().BeNull();
     }
 
-    private static QsoConfig HostDevice(string mode = "qpsk600") => new()
+    private static QsoConfig MhiDevice(string mode = "qpsk600") => new()
     {
-        Device = "host:/dev/ttyACM0",
+        Device = "mhi:/dev/ttyACM0",
         Callsign = "M0LTE-7",
         Mode = mode,
     };
@@ -339,34 +339,34 @@ public class QsoConfigTests : IDisposable
     [InlineData("qpsk3600")]
     public void A_Host_Interface_Modem_Will_Start_In_Its_Over_Air_Mode(string mode)
     {
-        HostDevice(mode).Validate().Should().BeEmpty();
+        MhiDevice(mode).Validate().Should().BeEmpty();
     }
 
     [Fact]
     public void A_Host_Interface_Device_With_An_Unknown_Mode_Is_Refused()
     {
-        (HostDevice() with { Mode = "madeup" }).Validate()
+        (MhiDevice() with { Mode = "madeup" }).Validate()
             .Should().ContainSingle(p => p.Contains("not a mode this tool has"));
     }
 
     [Fact]
     public void A_Host_Interface_Device_Takes_No_Audio_Centre()
     {
-        (HostDevice() with { AudioCentreHz = 1500 }).Validate()
+        (MhiDevice() with { AudioCentreHz = 1500 }).Validate()
             .Should().ContainSingle(p => p.StartsWith("Audio centre", StringComparison.Ordinal));
     }
 
     [Fact]
     public void The_Host_Settings_Come_From_The_Device_String()
     {
-        SerialHostSettings? settings = (HostDevice() with { Device = "host:/dev/ttyACM1,115200" }).ToSerialHostSettings();
+        MhiSettings? settings = (MhiDevice() with { Device = "mhi:/dev/ttyACM1,115200" }).ToMhiSettings();
 
-        settings.Should().BeEquivalentTo(new SerialHostSettings
+        settings.Should().BeEquivalentTo(new MhiSettings
         {
             PortName = "/dev/ttyACM1",
             BaudRate = 115200,
         });
-        Good().ToSerialHostSettings().Should().BeNull();
+        Good().ToMhiSettings().Should().BeNull();
     }
 
     private static QsoConfig Tait(string mode = TaitModes.Sdm) => new()
