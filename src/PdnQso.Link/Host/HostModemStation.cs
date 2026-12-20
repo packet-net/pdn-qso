@@ -47,7 +47,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     public HostModemStation(
         StationOptions options, IPacketModem modem, string mode, string deviceName, bool canTransmit = true,
         FrameLogWriter? frameLog = null, TimeProvider? timeProvider = null,
-        int maxFrameBytes = NinoTncWire.MaxDatagram, int bitRateBps = 1_200)
+        int maxFrameBytes = HostWire.MaxDatagram, int bitRateBps = 1_200)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(modem);
@@ -67,7 +67,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
         Callsign = new LinkFrame(options.Callsign, LinkFrameType.Hello, 0).Source;
     }
 
-    /// <summary>Opens a NinoTNC native host modem and builds a station over it.</summary>
+    /// <summary>Opens a serial host-interface modem and builds a station over it.</summary>
     /// <param name="options">Callsign and channel patience.</param>
     /// <param name="mode">The over-air mode the firmware image runs, e.g. <c>qpsk600</c>.</param>
     /// <param name="settings">Serial port and rate.</param>
@@ -75,13 +75,13 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
     /// <param name="cancellationToken">Cancels the open before the port is touched.</param>
     public static async Task<HostModemStation> OpenAsync(
-        StationOptions options, string mode, NinoTncSettings settings, bool canTransmit = true,
+        StationOptions options, string mode, SerialHostSettings settings, bool canTransmit = true,
         FrameLogWriter? frameLog = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(mode);
         ArgumentNullException.ThrowIfNull(settings);
-        NinoTncHostModem modem = await NinoTncHostModem
+        SerialHostModem modem = await SerialHostModem
             .OpenAsync(settings.PortName, settings.BaudRate, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         try
@@ -97,7 +97,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
             }
 
             return new HostModemStation(
-                options, modem, mode, $"nino:{settings.PortName}", canTransmit, frameLog,
+                options, modem, mode, $"host:{settings.PortName}", canTransmit, frameLog,
                 maxFrameBytes: modem.MaxDatagramBytes, bitRateBps: modem.BitRateBps);
         }
         catch

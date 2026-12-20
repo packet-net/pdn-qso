@@ -46,7 +46,7 @@ public interface IStation : IAsyncDisposable
     /// lose the lever.
     /// <para>
     /// Null when the modem is not a pdn-soundmodem one at all: a Tait radio running its own
-    /// FFSK or SDM modem, or a NinoTNC behind the Packet.ModemHost host interface, has nothing
+    /// FFSK or SDM modem, or a modem behind the Packet.ModemHost host interface, has nothing
     /// here to reach for.
     /// </para>
     /// </remarks>

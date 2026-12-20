@@ -326,47 +326,47 @@ public class QsoConfigTests : IDisposable
         read.PerfCsvPath.Should().BeNull();
     }
 
-    private static QsoConfig Nino(string mode = NinoModes.Qpsk600) => new()
+    private static QsoConfig HostDevice(string mode = "qpsk600") => new()
     {
-        Device = "nino:/dev/ttyACM0",
+        Device = "host:/dev/ttyACM0",
         Callsign = "M0LTE-7",
         Mode = mode,
     };
 
     [Theory]
-    [InlineData(NinoModes.Afsk1200)]
-    [InlineData(NinoModes.Qpsk600)]
-    [InlineData(NinoModes.Qpsk3600)]
-    public void A_NinoTnc_Native_Host_Modem_Will_Start_In_Its_Over_Air_Mode(string mode)
+    [InlineData("afsk1200")]
+    [InlineData("qpsk600")]
+    [InlineData("qpsk3600")]
+    public void A_Host_Interface_Modem_Will_Start_In_Its_Over_Air_Mode(string mode)
     {
-        Nino(mode).Validate().Should().BeEmpty();
+        HostDevice(mode).Validate().Should().BeEmpty();
     }
 
     [Fact]
-    public void A_Mode_The_NinoTnc_Firmware_Does_Not_Run_Is_Refused()
+    public void A_Host_Interface_Device_With_An_Unknown_Mode_Is_Refused()
     {
-        (Nino() with { Mode = "bpsk300" }).Validate()
-            .Should().ContainSingle(p => p.Contains("afsk1200, qpsk600, qpsk3600"));
+        (HostDevice() with { Mode = "madeup" }).Validate()
+            .Should().ContainSingle(p => p.Contains("not a mode this tool has"));
     }
 
     [Fact]
-    public void A_Nino_Host_Device_Takes_No_Audio_Centre()
+    public void A_Host_Interface_Device_Takes_No_Audio_Centre()
     {
-        (Nino() with { AudioCentreHz = 1500 }).Validate()
+        (HostDevice() with { AudioCentreHz = 1500 }).Validate()
             .Should().ContainSingle(p => p.StartsWith("Audio centre", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void The_Nino_Settings_Come_From_The_Device_String()
+    public void The_Host_Settings_Come_From_The_Device_String()
     {
-        NinoTncSettings? settings = (Nino() with { Device = "nino:/dev/ttyACM1,115200" }).ToNinoTncSettings();
+        SerialHostSettings? settings = (HostDevice() with { Device = "host:/dev/ttyACM1,115200" }).ToSerialHostSettings();
 
-        settings.Should().BeEquivalentTo(new NinoTncSettings
+        settings.Should().BeEquivalentTo(new SerialHostSettings
         {
             PortName = "/dev/ttyACM1",
             BaudRate = 115200,
         });
-        Good().ToNinoTncSettings().Should().BeNull();
+        Good().ToSerialHostSettings().Should().BeNull();
     }
 
     private static QsoConfig Tait(string mode = TaitModes.Sdm) => new()

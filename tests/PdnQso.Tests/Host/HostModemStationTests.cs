@@ -99,7 +99,7 @@ public class HostModemStationTests
     {
         var fake = modem ?? new FakeModem();
         var station = new HostModemStation(
-            Options(), fake, "qpsk600", "nino:/dev/ttyACM0", canTransmit, timeProvider: time,
+            Options(), fake, "qpsk600", "host:/dev/ttyACM0", canTransmit, timeProvider: time,
             maxFrameBytes: 512, bitRateBps: 600);
         station.Start();
         await Task.CompletedTask;
@@ -216,7 +216,7 @@ public class HostModemStationTests
         station.Modem.Should().BeNull();
         station.Power.CanSet.Should().BeFalse();
         station.Mode.Should().Be("qpsk600");
-        station.DeviceName.Should().Be("nino:/dev/ttyACM0");
+        station.DeviceName.Should().Be("host:/dev/ttyACM0");
         station.EstimateAirTime(100).Should().BeGreaterThan(TimeSpan.FromSeconds(1));
     }
 }

@@ -68,24 +68,20 @@ public static class FirstRunWizard
         // A Tait radio runs its own modems and nothing else, and nothing else runs them.
         bool tait = DeviceString.TryParse(config.Device, out DeviceString? parsed, out _)
             && parsed is TaitDeviceString;
-        bool nino = DeviceString.TryParse(config.Device, out parsed, out _)
-            && parsed is NinoDeviceString;
+        bool host = DeviceString.TryParse(config.Device, out parsed, out _)
+            && parsed is HostDeviceString;
         string? mode = ChoiceDialog.Show(
             app,
             "Mode",
             tait
                 ? "The radio's own modem. Both ends have to be on the same one."
-                : nino
-                    ? "The NinoTNC firmware image's over-air mode. Both ends have to be on the same one."
+                : host
+                    ? "The host-interface modem's over-air mode. Both ends have to be on the same one."
                     : "The modem. Both ends have to be on the same one.",
             tait
                 ? [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))]
-                : nino
-                    ? [.. NinoModes.All.Select(m => new Choice($"{m,-22} {NinoModes.Describe(m)}", m))]
-                    : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))],
-            tait && !TaitModes.IsTait(config.Mode)
-                ? TaitModes.Ffsk
-                : nino && !NinoModes.IsSupported(config.Mode) ? NinoModes.Qpsk600 : config.Mode);
+                : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))],
+            tait && !TaitModes.IsTait(config.Mode) ? TaitModes.Ffsk : config.Mode);
         if (mode is null)
         {
             return null;
@@ -93,7 +89,7 @@ public static class FirstRunWizard
 
         config = config with { Mode = mode.Trim() };
 
-        if (!nino && ModemCatalog.IsKnown(config.Mode) && ModemCatalog.AcceptsCentreFrequency(config.Mode))
+        if (!host && ModemCatalog.IsKnown(config.Mode) && ModemCatalog.AcceptsCentreFrequency(config.Mode))
         {
             double suggested =
                 ModemCatalog.DefaultCentreFrequencyFor(config.Mode) ?? 1500;
@@ -173,8 +169,8 @@ public static class FirstRunWizard
             "Tait TM8100/TM8200, its own modem - put its serial port in the field below",
             "tait:/dev/ttyUSB0"));
         choices.Add(new Choice(
-            "NinoTNC native host modem - put its USB serial port in the field below",
-            "nino:/dev/ttyACM0"));
+            "Host-interface modem over serial - put its serial port in the field below",
+            "host:/dev/ttyACM0"));
 
         return ChoiceDialog.Show(
             app,
@@ -185,7 +181,7 @@ public static class FirstRunWizard
             choices,
             initial,
             "An ALSA card, flex:<radio>[:slice][@station], ubersdr:<instance>, pipe:<in>,<out>[,<rate>], "
-            + "tait:<port>[,<baud>], or nino:<port>[,<baud>].");
+            + "tait:<port>[,<baud>], or host:<port>[,<baud>].");
     }
 
     /// <summary>

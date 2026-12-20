@@ -108,9 +108,9 @@ public sealed class StationHost : IAsyncDisposable
                 return;
             }
 
-            if (config.ToNinoTncSettings() is NinoTncSettings nino)
+            if (config.ToSerialHostSettings() is SerialHostSettings hostSettings)
             {
-                await StartNinoAsync(config, nino, cancellationToken).ConfigureAwait(false);
+                await StartHostAsync(config, hostSettings, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -207,12 +207,12 @@ public sealed class StationHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Brings up a station on the NinoTNC native host interface. No audio device, no power
-    /// control and no Morse ident: the modem keys and modulates itself and the firmware image
-    /// fixes the over-air mode.
+    /// Brings up a station on a serial host-interface modem. No audio device, no power control
+    /// and no Morse ident: the modem keys and modulates itself and the firmware image fixes the
+    /// over-air mode.
     /// </summary>
-    private async Task StartNinoAsync(
-        QsoConfig config, NinoTncSettings settings, CancellationToken cancellationToken)
+    private async Task StartHostAsync(
+        QsoConfig config, SerialHostSettings settings, CancellationToken cancellationToken)
     {
         _frameLog = config.ResolvedFrameLogPath is string logPath ? FrameLogWriter.Open(logPath) : null;
         HostModemStation station;

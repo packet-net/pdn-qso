@@ -33,16 +33,15 @@ namespace PdnQso.Config;
 /// </remarks>
 public sealed record QsoConfig
 {
-    /// <summary>The device string: an ALSA card, <c>flex:</c>, <c>ubersdr:</c>, <c>pipe:</c>, <c>tait:</c> or <c>nino:</c>.</summary>
+    /// <summary>The device string: an ALSA card, <c>flex:</c>, <c>ubersdr:</c>, <c>pipe:</c>, <c>tait:</c> or <c>host:</c>.</summary>
     public string Device { get; init; } = "default";
 
     /// <summary>This station's callsign, <c>CALL</c> or <c>CALL-SSID</c>.</summary>
     public string Callsign { get; init; } = "";
 
     /// <summary>The modem mode, from <c>ModemCatalog.AllModes</c>, or one of the Tait radio's
-    /// own (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On a <c>nino:</c> device it is
-    /// one of the over-air modes the NinoTNC host firmware runs, using the same names as
-    /// pdn-soundmodem (<see cref="NinoModes.All"/>).</summary>
+    /// own (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On a <c>host:</c> device it is
+    /// the modem's over-air mode, using the same pdn-soundmodem mode names.</summary>
     public string Mode { get; init; } = "bpsk300";
 
     /// <summary>The modem's audio centre in Hz; null takes the mode's own default.</summary>
@@ -236,9 +235,14 @@ public sealed record QsoConfig
     /// </summary>
     [JsonIgnore]
     public double? ResolvedAudioCentreHz =>
-        !ModemCatalog.IsKnown(Mode) || !ModemCatalog.AcceptsCentreFrequency(Mode)
+        IsHostDevice || !ModemCatalog.IsKnown(Mode) || !ModemCatalog.AcceptsCentreFrequency(Mode)
             ? null
             : AudioCentreHz ?? ModemCatalog.DefaultCentreFrequencyFor(Mode);
+
+    [JsonIgnore]
+    private bool IsHostDevice =>
+        DeviceString.TryParse(Device, out DeviceString? device, out _)
+        && device is HostDeviceString;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -321,18 +325,19 @@ public sealed record QsoConfig
             problems.Add($"Device: {deviceError}");
         }
 
-        if (device is NinoDeviceString)
+        if (device is HostDeviceString)
         {
-            if (!NinoModes.IsSupported(Mode))
+            if (!ModemCatalog.IsKnown(Mode))
             {
+                string[] near = ModemCatalog.NearestModes(Mode);
                 problems.Add(
-                    $"Mode: {Mode} is not a mode the NinoTNC native host firmware runs. "
-                    + $"Use one of {string.Join(", ", NinoModes.All)}.");
+                    $"Mode: '{Mode}' is not a mode this tool has."
+                    + (near.Length > 0 ? $" Did you mean {string.Join(" or ", near)}?" : ""));
             }
             else if (AudioCentreHz is not null)
             {
                 problems.Add(
-                    "Audio centre: a NinoTNC host modem has no audio path. Leave it blank.");
+                    "Audio centre: a host-interface modem has no audio path. Leave it blank.");
             }
         }
         else if (TaitModes.IsTait(Mode))
@@ -575,10 +580,10 @@ public sealed record QsoConfig
             : options;
     }
 
-    /// <summary>The NinoTNC native host modem this config names, or null when it is not one.</summary>
-    public NinoTncSettings? ToNinoTncSettings() =>
-        DeviceString.TryParse(Device, out DeviceString? device, out _) && device is NinoDeviceString nino
-            ? new NinoTncSettings { PortName = nino.Port, BaudRate = nino.Baud }
+    /// <summary>The serial host-interface modem this config names, or null when it is not one.</summary>
+    public SerialHostSettings? ToSerialHostSettings() =>
+        DeviceString.TryParse(Device, out DeviceString? device, out _) && device is HostDeviceString host
+            ? new SerialHostSettings { PortName = host.Port, BaudRate = host.Baud }
             : null;
 
     /// <summary>The Tait radio this config names, or null when the device is not one.</summary>

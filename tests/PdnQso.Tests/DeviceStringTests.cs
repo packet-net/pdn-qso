@@ -141,24 +141,24 @@ public class DeviceStringTests
     }
 
     [Theory]
-    [InlineData("nino:/dev/ttyACM0", "/dev/ttyACM0", 57600)]
-    [InlineData("nino:/dev/serial/by-id/usb-Microchip-if00,115200",
+    [InlineData("host:/dev/ttyACM0", "/dev/ttyACM0", 57600)]
+    [InlineData("host:/dev/serial/by-id/usb-Microchip-if00,115200",
         "/dev/serial/by-id/usb-Microchip-if00", 115200)]
-    public void A_NinoTnc_Host_Modem_Is_Its_Serial_Port_And_Rate(string text, string port, int baud)
+    public void A_Host_Modem_Is_Its_Serial_Port_And_Rate(string text, string port, int baud)
     {
-        var device = (NinoDeviceString)DeviceString.Parse(text);
+        var device = (HostDeviceString)DeviceString.Parse(text);
 
-        device.Kind.Should().Be(DeviceKind.Nino);
+        device.Kind.Should().Be(DeviceKind.Host);
         device.Port.Should().Be(port);
         device.Baud.Should().Be(baud);
         device.CanTransmit.Should().BeTrue();
     }
 
     [Theory]
-    [InlineData("nino:", "not a NinoTNC host modem")]
-    [InlineData("nino:/dev/ttyACM0,fast", "not a serial rate")]
-    [InlineData("nino:/dev/ttyACM0,0", "not a serial rate")]
-    public void A_NinoTnc_Host_Modem_With_No_Port_Or_A_Bad_Rate_Is_Refused(string text, string says)
+    [InlineData("host:", "not a host-interface modem")]
+    [InlineData("host:/dev/ttyACM0,fast", "not a serial rate")]
+    [InlineData("host:/dev/ttyACM0,0", "not a serial rate")]
+    public void A_Host_Modem_With_No_Port_Or_A_Bad_Rate_Is_Refused(string text, string says)
     {
         DeviceString.TryParse(text, out _, out string? error).Should().BeFalse();
 

@@ -27,16 +27,16 @@ public enum DeviceKind
     Tait,
 
     /// <summary>
-    /// A NinoTNC running the native host interface firmware over USB serial:
-    /// <c>nino:&lt;port&gt;[,&lt;baud&gt;]</c>. No audio; it runs one of the NinoTNC over-air modes.
+    /// A modem speaking the native host interface over serial:
+    /// <c>host:&lt;port&gt;[,&lt;baud&gt;]</c>. No audio; the mode is the modem's over-air mode.
     /// </summary>
-    Nino,
+    Host,
 }
 
 /// <summary>
 /// A parsed <c>--device</c> string, in the same four forms pdn-soundmodem's daemon accepts, so
 /// a string that works there works here and an operator has one thing to learn, plus
-/// <c>tait:</c> and <c>nino:</c> for devices that are modems in their own right and which the
+/// <c>tait:</c> and <c>host:</c> for devices that are modems in their own right and which the
 /// daemon has no use for.
 /// </summary>
 /// <remarks>
@@ -95,7 +95,7 @@ public abstract record DeviceString(string Text)
         {
             error = "no device. It is one of: an ALSA card (default, plughw:1,0), "
                 + "flex:<radio>[:slice][@station], ubersdr:<instance>, "
-                + "pipe:<in>,<out>[,<rate>], tait:<port>[,<baud>], or nino:<port>[,<baud>].";
+                + "pipe:<in>,<out>[,<rate>], tait:<port>[,<baud>], or host:<port>[,<baud>].";
             return false;
         }
 
@@ -140,9 +140,9 @@ public abstract record DeviceString(string Text)
             return TryParseTait(trimmed, out device, out error);
         }
 
-        if (trimmed.StartsWith(NinoPrefix, StringComparison.Ordinal))
+        if (trimmed.StartsWith(HostPrefix, StringComparison.Ordinal))
         {
-            return TryParseNino(trimmed, out device, out error);
+            return TryParseSerialHost(trimmed, out device, out error);
         }
 
         device = new AlsaDeviceString(trimmed);
@@ -153,25 +153,25 @@ public abstract record DeviceString(string Text)
 
     private const string TaitPrefix = "tait:";
 
-    private const string NinoPrefix = "nino:";
+    private const string HostPrefix = "host:";
 
-    private static bool TryParseNino(
+    private static bool TryParseSerialHost(
         string text,
         [NotNullWhen(true)] out DeviceString? device,
         [NotNullWhen(false)] out string? error)
     {
         device = null;
         error = null;
-        string[] parts = text[NinoPrefix.Length..].Split(',');
+        string[] parts = text[HostPrefix.Length..].Split(',');
         if (parts.Length is < 1 or > 2 || string.IsNullOrWhiteSpace(parts[0]))
         {
-            error = $"\"{text}\" is not a NinoTNC host modem. It is nino:<port>[,<baud>] - "
-                + "the USB serial port of a NinoTNC running the native host firmware, e.g. "
-                + "nino:/dev/ttyACM0, and optionally its rate (57600 by default).";
+            error = $"\"{text}\" is not a host-interface modem. It is host:<port>[,<baud>] - "
+                + "the serial port of a modem speaking the native host interface, e.g. "
+                + "host:/dev/ttyACM0, and optionally its rate (57600 by default).";
             return false;
         }
 
-        int baud = NinoDeviceString.DefaultBaud;
+        int baud = HostDeviceString.DefaultBaud;
         if (parts.Length == 2
             && (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out baud)
                 || baud <= 0))
@@ -180,7 +180,7 @@ public abstract record DeviceString(string Text)
             return false;
         }
 
-        device = new NinoDeviceString(text, parts[0].Trim(), baud);
+        device = new HostDeviceString(text, parts[0].Trim(), baud);
         return true;
     }
 
@@ -342,19 +342,19 @@ public sealed record TaitDeviceString(string Text, string Port, int Baud) : Devi
 
 
 /// <summary>
-/// A NinoTNC running the native host interface firmware, on its USB serial port. The firmware
-/// image fixes the over-air mode, named after its pdn-soundmodem equivalent.
+/// A modem speaking the native host interface on its serial port. The mode is the modem's
+/// over-air mode, named after its pdn-soundmodem equivalent.
 /// </summary>
 /// <param name="Text">The string as written.</param>
 /// <param name="Port">The serial port, e.g. <c>/dev/ttyACM0</c>.</param>
 /// <param name="Baud">The serial rate, 57600 unless the string said otherwise.</param>
-public sealed record NinoDeviceString(string Text, string Port, int Baud) : DeviceString(Text)
+public sealed record HostDeviceString(string Text, string Port, int Baud) : DeviceString(Text)
 {
-    /// <summary>The native host firmware's serial rate.</summary>
+    /// <summary>The default serial rate of the host-interface profile.</summary>
     public const int DefaultBaud = 57_600;
 
     /// <inheritdoc />
-    public override DeviceKind Kind => DeviceKind.Nino;
+    public override DeviceKind Kind => DeviceKind.Host;
 
     /// <summary>True: the modem has its own transmitter control.</summary>
     public override bool CanTransmit => true;

@@ -6,15 +6,14 @@ using Packet.ModemHost;
 namespace PdnQso.Link.Host;
 
 /// <summary>
-/// A NinoTNC running the version 2 native host firmware, seen through Packet.ModemHost.
+/// A modem speaking the version 2 serial host-interface profile, seen through Packet.ModemHost.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The wire format is the experimental NinoTNC profile documented in the firmware repository:
-/// COBS framed messages with a CRC-16/X.25 and a stop-and-wait reliable request/response
-/// session. This class turns it into the same <see cref="IPacketModem"/> contract that
-/// packet.net's other host-interface modems use, so a host does not need to know it is talking
-/// to a serial port.
+/// The wire profile is currently implemented by the NinoTNC native host firmware: COBS framed
+/// messages with a CRC-16/X.25 and a stop-and-wait reliable request/response session. This
+/// class turns it into the same <see cref="IPacketModem"/> contract that packet.net's other
+/// host-interface modems use, so a host does not need to know it is talking to a serial port.
 /// </para>
 /// <para>
 /// Public calls are serialised by the driver. Events are raised on the serial reader thread,
@@ -23,7 +22,7 @@ namespace PdnQso.Link.Host;
 /// datagram and matched back to its event by the low 32 bits.
 /// </para>
 /// </remarks>
-public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
+public sealed class SerialHostModem : IPacketModem, IModemLifetime, IDisposable
 {
     private readonly Stream _stream;
     private readonly IDisposable? _owner;
@@ -42,14 +41,14 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
     private uint _protocolFeatures;
     private uint _clockHz = 57_604;
     private int _ackTimeoutMs = 400;
-    private int _maxDatagram = NinoTncWire.MaxDatagram;
+    private int _maxDatagram = HostWire.MaxDatagram;
     private ushort _nextHostSeq = 1;
     private ushort _expectedModemSeq = 1;
     private ushort _lastAckedModemSeq;
     private RequestState? _pendingRequest;
     private string? _identity;
-    private string _modemName = "NinoTNC native modem";
-    private string _modeName = "NinoTNC native host";
+    private string _modemName = "host-interface modem";
+    private string _modeName = "host-interface modem";
     private string _firmwareVersion = "";
     private int _bitRateBps = 1_200;
     private volatile bool _closed;
@@ -59,7 +58,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
     private uint _pingToken;
     private long _nowSecondsBits;
 
-    private NinoTncHostModem(
+    private SerialHostModem(
         Stream stream, IDisposable? owner, TimeProvider time, string clientName, TimeSpan helloTimeout)
     {
         _stream = stream;
@@ -70,7 +69,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         _reader = new Thread(ReadLoop)
         {
             IsBackground = true,
-            Name = "NinoTNC host reader",
+            Name = "host-interface modem reader",
         };
     }
 
@@ -79,7 +78,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
     /// <param name="baud">Serial rate, 57600 unless the firmware profile says otherwise.</param>
     /// <param name="timeProvider">Clock for the lease heartbeat.</param>
     /// <param name="cancellationToken">Cancels the open before the port is touched.</param>
-    public static Task<NinoTncHostModem> OpenAsync(
+    public static Task<SerialHostModem> OpenAsync(
         string portName, int baud = 57_600, TimeProvider? timeProvider = null,
         CancellationToken cancellationToken = default)
     {
@@ -111,29 +110,29 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
     /// <param name="timeProvider">Clock for the lease heartbeat.</param>
     /// <param name="clientName">Name sent in HELLO.</param>
     /// <param name="helloTimeout">How long to wait for HELLO_ACK.</param>
-    public static NinoTncHostModem Connect(
+    public static SerialHostModem Connect(
         Stream stream, IDisposable? owner = null, TimeProvider? timeProvider = null,
         string clientName = "pdn-qso", TimeSpan? helloTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var modem = new NinoTncHostModem(
+        var modem = new SerialHostModem(
             stream, owner, timeProvider ?? TimeProvider.System, clientName,
             helloTimeout ?? TimeSpan.FromSeconds(3));
         modem._reader.Start();
         try
         {
-            byte[] hello = NinoTncWire.EncodeHello(clientName);
-            modem.WriteFrame(NinoTncWire.MsgHello, hello);
+            byte[] hello = HostWire.EncodeHello(clientName);
+            modem.WriteFrame(HostWire.MsgHello, hello);
             if (!modem._helloSeen.Wait(modem._helloTimeout))
             {
-                throw new TimeoutException("no HELLO_ACK from the NinoTNC host interface");
+                throw new TimeoutException("no HELLO_ACK from the host interface");
             }
 
             lock (modem._stateLock)
             {
                 if (modem._closed)
                 {
-                    throw new InvalidOperationException("the NinoTNC host link closed during handshake");
+                    throw new InvalidOperationException("the host link closed during handshake");
                 }
             }
 
@@ -259,8 +258,8 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         }
 
         byte[] response = Request(
-            NinoTncWire.MsgSetIdentity, NinoTncWire.EncodeSetIdentity(callsign),
-            NinoTncWire.MsgIdentityResponse);
+            HostWire.MsgSetIdentity, HostWire.EncodeSetIdentity(callsign),
+            HostWire.MsgIdentityResponse);
         var reader = new WireReader(response);
         _ = reader.U16(); // corr_seq
         byte result = reader.U8();
@@ -317,11 +316,11 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         }
 
         uint wireTag = unchecked((uint)tag.Value);
-        byte[] payload = NinoTncWire.EncodeSend(
+        byte[] payload = HostWire.EncodeSend(
             datagram, to, from, wireTag, protocol,
             priority == SendPriority.Expedited, reportWanted);
         byte[] response = Request(
-            NinoTncWire.MsgSend, payload, NinoTncWire.MsgSendResponse);
+            HostWire.MsgSend, payload, HostWire.MsgSendResponse);
         var reader = new WireReader(response);
         _ = reader.U16(); // corr_seq
         byte result = reader.U8();
@@ -359,7 +358,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
 
         byte[] request = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(request, unchecked((uint)tag.Value));
-        return ParseCount(Request(NinoTncWire.MsgCancelTag, request, NinoTncWire.MsgCancelResponse));
+        return ParseCount(Request(HostWire.MsgCancelTag, request, HostWire.MsgCancelResponse));
     }
 
     /// <inheritdoc />
@@ -371,15 +370,15 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         }
 
         var request = new List<byte>(33);
-        NinoTncWire.WriteAddress(request, address);
+        HostWire.WriteAddress(request, address);
         return ParseCount(Request(
-            NinoTncWire.MsgCancelAddress, [.. request], NinoTncWire.MsgCancelResponse));
+            HostWire.MsgCancelAddress, [.. request], HostWire.MsgCancelResponse));
     }
 
     /// <inheritdoc />
     public IReadOnlyList<LinkStateEvent> Snapshot()
     {
-        byte[] response = Request(NinoTncWire.MsgSnapshot, [], NinoTncWire.MsgSnapshotResponse);
+        byte[] response = Request(HostWire.MsgSnapshot, [], HostWire.MsgSnapshotResponse);
         var reader = new WireReader(response);
         _ = reader.U16(); // corr_seq
         int count = reader.U8();
@@ -475,7 +474,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
                 _pendingRequest = state;
             }
 
-            byte[] frame = NinoTncWire.EncodeFrame(messageType, payload, seq);
+            byte[] frame = HostWire.EncodeFrame(messageType, payload, seq);
             try
             {
                 WriteRaw(frame);
@@ -492,7 +491,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
                     if (remaining <= TimeSpan.Zero)
                     {
                         throw new TimeoutException(
-                            $"no response to wire message 0x{messageType:X2} from the NinoTNC");
+                            $"no response to wire message 0x{messageType:X2} from the host-interface modem");
                     }
 
                     TimeSpan wait = remaining < ackWait ? remaining : ackWait;
@@ -513,7 +512,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
                             }
 
                             throw new TimeoutException(
-                                $"no response to wire message 0x{messageType:X2} from the NinoTNC");
+                                $"no response to wire message 0x{messageType:X2} from the host-interface modem");
                         }
 
                         break;
@@ -596,7 +595,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(payload, _pingToken);
         try
         {
-            WriteFrame(NinoTncWire.MsgPing, payload);
+            WriteFrame(HostWire.MsgPing, payload);
         }
         catch (IOException)
         {
@@ -610,7 +609,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
 
     private void QueryModeMetadataBestEffort()
     {
-        if ((_protocolFeatures & NinoTncWire.FeatureMetadata) == 0)
+        if ((_protocolFeatures & HostWire.FeatureMetadata) == 0)
         {
             return;
         }
@@ -618,9 +617,9 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         try
         {
             byte[] response = Request(
-                NinoTncWire.MsgMetaGet,
-                NinoTncWire.EncodeMetaGet(0x0100, 0x0103),
-                NinoTncWire.MsgMetaList);
+                HostWire.MsgMetaGet,
+                HostWire.EncodeMetaGet(0x0100, 0x0103),
+                HostWire.MsgMetaList);
             var reader = new WireReader(response);
             _ = reader.U16(); // corr_seq
             int count = reader.U16();
@@ -650,7 +649,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
 
     private void WriteFrame(byte messageType, ReadOnlySpan<byte> payload, ushort seq = 0, ushort ack = 0)
     {
-        WriteRaw(NinoTncWire.EncodeFrame(messageType, payload, seq, ack));
+        WriteRaw(HostWire.EncodeFrame(messageType, payload, seq, ack));
     }
 
     private void WriteRaw(byte[] frame)
@@ -677,14 +676,14 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         if (failure is not null)
         {
             CloseCore();
-            throw new IOException("the NinoTNC host connection could not be written", failure);
+            throw new IOException("the host-interface connection could not be written", failure);
         }
     }
 
     private void ReadLoop()
     {
         byte[] buffer = new byte[1024];
-        var chunk = new List<byte>(NinoTncWire.MaxDecodedFrame + 16);
+        var chunk = new List<byte>(HostWire.MaxDecodedFrame + 16);
         bool overflow = false;
         try
         {
@@ -712,8 +711,8 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
                             {
                                 try
                                 {
-                                    byte[] decoded = NinoTncWire.CobsDecode([.. chunk]);
-                                    if (NinoTncWire.TryDecodeFrame(decoded, out WireMessage message))
+                                    byte[] decoded = HostWire.CobsDecode([.. chunk]);
+                                    if (HostWire.TryDecodeFrame(decoded, out WireMessage message))
                                     {
                                         Dispatch(message);
                                     }
@@ -730,7 +729,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
                             overflow = false;
                         }
                     }
-                    else if (chunk.Count < NinoTncWire.MaxDecodedFrame + 8)
+                    else if (chunk.Count < HostWire.MaxDecodedFrame + 8)
                     {
                         chunk.Add(b);
                     }
@@ -757,18 +756,18 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
             return;
         }
 
-        if (message.Type is NinoTncWire.MsgHello)
+        if (message.Type is HostWire.MsgHello)
         {
             return;
         }
 
-        if (message.Type == NinoTncWire.MsgHelloAck)
+        if (message.Type == HostWire.MsgHelloAck)
         {
             HandleHelloAck(message.Payload);
             return;
         }
 
-        if (message.Type == NinoTncWire.MsgAck)
+        if (message.Type == HostWire.MsgAck)
         {
             lock (_stateLock)
             {
@@ -781,13 +780,13 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
             return;
         }
 
-        if (message.Type == NinoTncWire.MsgPong)
+        if (message.Type == HostWire.MsgPong)
         {
             HandlePong(message.Payload);
             return;
         }
 
-        if (message.Type == NinoTncWire.MsgError)
+        if (message.Type == HostWire.MsgError)
         {
             return;
         }
@@ -815,7 +814,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
 
         if (accepted || duplicate)
         {
-            WriteFrame(NinoTncWire.MsgAck, [], ack: message.Seq);
+            WriteFrame(HostWire.MsgAck, [], ack: message.Seq);
         }
 
         if (!accepted)
@@ -825,36 +824,36 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
 
         switch (message.Type)
         {
-            case NinoTncWire.MsgIdentityResponse:
-            case NinoTncWire.MsgSendResponse:
-            case NinoTncWire.MsgCancelResponse:
-            case NinoTncWire.MsgSnapshotResponse:
-            case NinoTncWire.MsgConfigResponse:
-            case NinoTncWire.MsgMetaList:
+            case HostWire.MsgIdentityResponse:
+            case HostWire.MsgSendResponse:
+            case HostWire.MsgCancelResponse:
+            case HostWire.MsgSnapshotResponse:
+            case HostWire.MsgConfigResponse:
+            case HostWire.MsgMetaList:
                 CompleteRequest(message.Payload);
                 break;
-            case NinoTncWire.MsgTransmitted:
+            case HostWire.MsgTransmitted:
                 HandleTransmitted(message.Payload);
                 break;
-            case NinoTncWire.MsgDropped:
+            case HostWire.MsgDropped:
                 HandleDropped(message.Payload);
                 break;
-            case NinoTncWire.MsgReceived:
+            case HostWire.MsgReceived:
                 HandleReceived(message.Payload);
                 break;
-            case NinoTncWire.MsgLinkState:
+            case HostWire.MsgLinkState:
                 HandleLinkState(message.Payload);
                 break;
-            case NinoTncWire.MsgChannelBusy:
+            case HostWire.MsgChannelBusy:
                 HandleChannelBusy(message.Payload);
                 break;
-            case NinoTncWire.MsgCongestion:
+            case HostWire.MsgCongestion:
                 HandleCongestion(message.Payload);
                 break;
-            case NinoTncWire.MsgOccupancy:
+            case HostWire.MsgOccupancy:
                 HandleOccupancy(message.Payload);
                 break;
-            case NinoTncWire.MsgClosed:
+            case HostWire.MsgClosed:
                 if (message.Payload.Length != 0)
                 {
                     break;
@@ -869,7 +868,7 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
     {
         var reader = new WireReader(payload);
         byte selected = reader.U8();
-        if (selected != NinoTncWire.Version)
+        if (selected != HostWire.Version)
         {
             throw new FormatException($"unsupported selected protocol version {selected}");
         }
@@ -887,9 +886,9 @@ public sealed class NinoTncHostModem : IPacketModem, IModemLifetime, IDisposable
         string firmwareVersion = Encoding.UTF8.GetString(reader.Take(versionLength));
         reader.RequireEnd();
 
-        _maxDatagram = maxDatagram is > 0 and <= NinoTncWire.MaxDatagram
+        _maxDatagram = maxDatagram is > 0 and <= HostWire.MaxDatagram
             ? maxDatagram
-            : NinoTncWire.MaxDatagram;
+            : HostWire.MaxDatagram;
         _clockHz = clockHz == 0 ? 57_604u : clockHz;
         _capabilities = MapCapabilities(capabilityBits);
         _protocolFeatures = features;
