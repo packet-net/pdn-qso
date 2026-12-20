@@ -1,6 +1,7 @@
 using PdnQso.Config;
 using PdnQso.Link.Chat;
 using PdnQso.Link.Devices;
+using PdnQso.Link.Host;
 using PdnQso.Link.Tait;
 using PdnQso.Link.Transfer;
 
@@ -323,6 +324,53 @@ public class QsoConfigTests : IDisposable
         read.DownloadDirectory.Should().BeNull();
         read.ResolvedDownloadDirectory.Should().Be(QsoConfig.DefaultDownloadDirectory);
         read.PerfCsvPath.Should().BeNull();
+    }
+
+    private static QsoConfig Nino(string mode = NinoModes.Host) => new()
+    {
+        Device = "nino:/dev/ttyACM0",
+        Callsign = "M0LTE-7",
+        Mode = mode,
+    };
+
+    [Fact]
+    public void A_NinoTnc_Native_Host_Modem_Will_Start()
+    {
+        Nino().Validate().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_Nino_Host_Mode_On_A_Sound_Card_Is_Refused()
+    {
+        (Good() with { Mode = NinoModes.Host, AudioCentreHz = null }).Validate()
+            .Should().ContainSingle(p => p.Contains("nino:/dev/ttyACM0"));
+    }
+
+    [Fact]
+    public void A_Soundmodem_Mode_On_A_NinoTnc_Host_Modem_Is_Refused()
+    {
+        (Nino() with { Mode = "bpsk300" }).Validate()
+            .Should().ContainSingle(p => p.Contains(NinoModes.Host));
+    }
+
+    [Fact]
+    public void A_Nino_Host_Mode_Takes_No_Audio_Centre()
+    {
+        (Nino() with { AudioCentreHz = 1500 }).Validate()
+            .Should().ContainSingle(p => p.StartsWith("Audio centre", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_Nino_Settings_Come_From_The_Device_String()
+    {
+        NinoTncSettings? settings = (Nino() with { Device = "nino:/dev/ttyACM1,115200" }).ToNinoTncSettings();
+
+        settings.Should().BeEquivalentTo(new NinoTncSettings
+        {
+            PortName = "/dev/ttyACM1",
+            BaudRate = 115200,
+        });
+        Good().ToNinoTncSettings().Should().BeNull();
     }
 
     private static QsoConfig Tait(string mode = TaitModes.Sdm) => new()

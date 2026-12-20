@@ -62,6 +62,10 @@ public static class DeviceFactory
                 $"'{device.Text}' is a Tait radio, which has no audio to open: it runs the tait-* "
                 + "modes as a station of its own",
                 nameof(device)),
+            NinoDeviceString => throw new ArgumentException(
+                $"'{device.Text}' is a NinoTNC native host modem, which has no audio to open: it "
+                + "runs the nino-host mode as a station of its own",
+                nameof(device)),
             _ => throw new ArgumentException($"'{device.Text}' is not a device this tool opens", nameof(device)),
         };
     }

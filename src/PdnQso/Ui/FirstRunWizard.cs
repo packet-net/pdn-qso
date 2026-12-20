@@ -3,6 +3,7 @@ using M0LTE.Flex;
 using Packet.SoundModem.Modems;
 using PdnQso.Config;
 using PdnQso.Link.Devices;
+using PdnQso.Link.Host;
 using PdnQso.Link.Tait;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
@@ -67,16 +68,24 @@ public static class FirstRunWizard
         // A Tait radio runs its own modems and nothing else, and nothing else runs them.
         bool tait = DeviceString.TryParse(config.Device, out DeviceString? parsed, out _)
             && parsed is TaitDeviceString;
+        bool nino = DeviceString.TryParse(config.Device, out parsed, out _)
+            && parsed is NinoDeviceString;
         string? mode = ChoiceDialog.Show(
             app,
             "Mode",
             tait
                 ? "The radio's own modem. Both ends have to be on the same one."
-                : "The modem. Both ends have to be on the same one.",
+                : nino
+                    ? "The NinoTNC native host interface. The firmware image fixes the over-air mode."
+                    : "The modem. Both ends have to be on the same one.",
             tait
                 ? [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))]
-                : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))],
-            tait && !TaitModes.IsTait(config.Mode) ? TaitModes.Ffsk : config.Mode);
+                : nino
+                    ? [new Choice($"{NinoModes.Host,-22} {NinoModes.Describe(NinoModes.Host)}", NinoModes.Host)]
+                    : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))],
+            tait && !TaitModes.IsTait(config.Mode)
+                ? TaitModes.Ffsk
+                : nino && !NinoModes.IsNino(config.Mode) ? NinoModes.Host : config.Mode);
         if (mode is null)
         {
             return null;
@@ -163,6 +172,9 @@ public static class FirstRunWizard
         choices.Add(new Choice(
             "Tait TM8100/TM8200, its own modem - put its serial port in the field below",
             "tait:/dev/ttyUSB0"));
+        choices.Add(new Choice(
+            "NinoTNC native host modem - put its USB serial port in the field below",
+            "nino:/dev/ttyACM0"));
 
         return ChoiceDialog.Show(
             app,
@@ -173,7 +185,7 @@ public static class FirstRunWizard
             choices,
             initial,
             "An ALSA card, flex:<radio>[:slice][@station], ubersdr:<instance>, pipe:<in>,<out>[,<rate>], "
-            + "or tait:<port>[,<baud>].");
+            + "tait:<port>[,<baud>], or nino:<port>[,<baud>].");
     }
 
     /// <summary>

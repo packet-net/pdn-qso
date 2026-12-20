@@ -13,6 +13,8 @@
          the AX.25 transport packet.net builds on it. -->
     <PackageReference Include="M0LTE.Tait.Ccdi" />
     <PackageReference Include="Packet.Ax25.Radio.Tait" />
+    <PackageReference Include="Packet.ModemHost" />
+    <PackageReference Include="System.IO.Ports" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>

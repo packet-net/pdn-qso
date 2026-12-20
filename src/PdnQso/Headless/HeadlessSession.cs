@@ -203,9 +203,9 @@ public sealed class HeadlessSession
         var run = new PerfRun(_time);
         PerfReport report = _station switch
         {
-            TaitStation tait => await run.RunStreamSenderAsync(
+            IAirTimeSource airTime => await run.RunStreamSenderAsync(
                 _station,
-                tait.EstimateAirTime(LinkFrame.HeaderLength + LinkFrame.InfoHeaderLength + payload),
+                airTime.EstimateAirTime(LinkFrame.HeaderLength + LinkFrame.InfoHeaderLength + payload),
                 options,
                 cancellationToken).ConfigureAwait(false),
             { Modem: IModem modem } => await run.RunStreamSenderAsync(

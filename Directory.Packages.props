@@ -13,6 +13,10 @@
          modem in Transparent mode, built on it. Both AGPL-3.0-or-later. -->
     <PackageVersion Include="M0LTE.Tait.Ccdi" Version="0.4.0" />
     <PackageVersion Include="Packet.Ax25.Radio.Tait" Version="0.58.0" />
+    <!-- The modem-neutral host interface contract. The NinoTNC native wire client implements it. MIT. -->
+    <PackageVersion Include="Packet.ModemHost" Version="0.1.2" />
+    <!-- Serial port for the NinoTNC native host device. MIT. -->
+    <PackageVersion Include="System.IO.Ports" Version="10.0.16" />
     <!-- The frame log's store: the daemon writes SQLite, and Monitor writes the same schema
          so the existing tooling can read what this tool captured. MIT. -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />

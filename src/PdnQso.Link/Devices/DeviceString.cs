@@ -25,12 +25,19 @@ public enum DeviceKind
     /// <c>tait:&lt;port&gt;[,&lt;baud&gt;]</c>. No audio; it goes with the <c>tait-*</c> modes.
     /// </summary>
     Tait,
+
+    /// <summary>
+    /// A NinoTNC running the native host interface firmware over USB serial:
+    /// <c>nino:&lt;port&gt;[,&lt;baud&gt;]</c>. No audio; it goes with the <c>nino-host</c> mode.
+    /// </summary>
+    Nino,
 }
 
 /// <summary>
 /// A parsed <c>--device</c> string, in the same four forms pdn-soundmodem's daemon accepts, so
-/// a string that works there works here and an operator has one thing to learn, plus a fifth,
-/// <c>tait:</c>, for a radio whose modem is built in and which the daemon has no use for.
+/// a string that works there works here and an operator has one thing to learn, plus
+/// <c>tait:</c> and <c>nino:</c> for devices that are modems in their own right and which the
+/// daemon has no use for.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -88,7 +95,7 @@ public abstract record DeviceString(string Text)
         {
             error = "no device. It is one of: an ALSA card (default, plughw:1,0), "
                 + "flex:<radio>[:slice][@station], ubersdr:<instance>, "
-                + "pipe:<in>,<out>[,<rate>], or tait:<port>[,<baud>].";
+                + "pipe:<in>,<out>[,<rate>], tait:<port>[,<baud>], or nino:<port>[,<baud>].";
             return false;
         }
 
@@ -133,6 +140,11 @@ public abstract record DeviceString(string Text)
             return TryParseTait(trimmed, out device, out error);
         }
 
+        if (trimmed.StartsWith(NinoPrefix, StringComparison.Ordinal))
+        {
+            return TryParseNino(trimmed, out device, out error);
+        }
+
         device = new AlsaDeviceString(trimmed);
         return true;
     }
@@ -140,6 +152,37 @@ public abstract record DeviceString(string Text)
     private const string PipePrefix = "pipe:";
 
     private const string TaitPrefix = "tait:";
+
+    private const string NinoPrefix = "nino:";
+
+    private static bool TryParseNino(
+        string text,
+        [NotNullWhen(true)] out DeviceString? device,
+        [NotNullWhen(false)] out string? error)
+    {
+        device = null;
+        error = null;
+        string[] parts = text[NinoPrefix.Length..].Split(',');
+        if (parts.Length is < 1 or > 2 || string.IsNullOrWhiteSpace(parts[0]))
+        {
+            error = $"\"{text}\" is not a NinoTNC host modem. It is nino:<port>[,<baud>] - "
+                + "the USB serial port of a NinoTNC running the native host firmware, e.g. "
+                + "nino:/dev/ttyACM0, and optionally its rate (57600 by default).";
+            return false;
+        }
+
+        int baud = NinoDeviceString.DefaultBaud;
+        if (parts.Length == 2
+            && (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out baud)
+                || baud <= 0))
+        {
+            error = $"\"{parts[1]}\" is not a serial rate";
+            return false;
+        }
+
+        device = new NinoDeviceString(text, parts[0].Trim(), baud);
+        return true;
+    }
 
     private static bool TryParseTait(
         string text,
@@ -294,5 +337,25 @@ public sealed record TaitDeviceString(string Text, string Port, int Baud) : Devi
     public override DeviceKind Kind => DeviceKind.Tait;
 
     /// <summary>True: the radio keys itself.</summary>
+    public override bool CanTransmit => true;
+}
+
+
+/// <summary>
+/// A NinoTNC running the native host interface firmware, on its USB serial port. The firmware
+/// image fixes the over-air mode, so this goes with <c>nino-host</c>.
+/// </summary>
+/// <param name="Text">The string as written.</param>
+/// <param name="Port">The serial port, e.g. <c>/dev/ttyACM0</c>.</param>
+/// <param name="Baud">The serial rate, 57600 unless the string said otherwise.</param>
+public sealed record NinoDeviceString(string Text, string Port, int Baud) : DeviceString(Text)
+{
+    /// <summary>The native host firmware's serial rate.</summary>
+    public const int DefaultBaud = 57_600;
+
+    /// <inheritdoc />
+    public override DeviceKind Kind => DeviceKind.Nino;
+
+    /// <summary>True: the modem has its own transmitter control.</summary>
     public override bool CanTransmit => true;
 }

@@ -221,7 +221,7 @@ public sealed record CommandLine
     /// <summary>The <c>--help</c> text.</summary>
     public static string HelpText(string version) =>
         $"""
-         pdn-qso {version} - interactive two-way testing over pdn-soundmodem and Tait radios
+         pdn-qso {version} - interactive two-way testing over pdn-soundmodem, Tait and NinoTNC host modems
 
            pdn-qso                     start the terminal UI
            pdn-qso --monitor-only      start it with the transmitter locked out
@@ -231,10 +231,11 @@ public sealed record CommandLine
          Options:
            --config <path>     use this config file instead of {QsoConfig.DefaultPath}
            --device <string>   an ALSA card (default, plughw:1,0), flex:<radio>[:slice][@station],
-                               ubersdr:<instance>, pipe:<in>,<out>[,<rate>], or a Tait
-                               TM8100/TM8200 on its serial port, tait:<port>[,<baud>]
+                               ubersdr:<instance>, pipe:<in>,<out>[,<rate>], a Tait
+                               TM8100/TM8200 on its serial port, tait:<port>[,<baud>], or a
+                               NinoTNC running the native host firmware, nino:<port>[,<baud>]
            --mode <mode>       a modem mode, e.g. bpsk300, qpsk2400, ms110d-wn13; on a Tait,
-                               tait-ffsk or tait-sdm, the radio's own modems
+                               tait-ffsk or tait-sdm; on a NinoTNC host modem, nino-host
            --callsign <call>   CALL or CALL-SSID
            --monitor-only      never transmit: listen, show and log only
            -h, --help          this

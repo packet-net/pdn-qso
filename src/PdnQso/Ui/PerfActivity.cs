@@ -166,12 +166,12 @@ public sealed class PerfActivity : IActivityView
                 PerfReport report = procedure == PerfProcedure.Ping
                     ? await run.RunPingAsync(
                         station, _model.ToPingOptions(settings.CentreHz), token).ConfigureAwait(false)
-                    : station is TaitStation tait
-                        // No modem of ours to measure a burst with: the radio is the modem, so
-                        // the link's own estimate of a frame's air time stands in.
+                    : station is IAirTimeSource airTime
+                        // No modem of ours to measure a burst with: the link's own estimate of a
+                        // frame's air time stands in.
                         ? await run.RunStreamSenderAsync(
                             station,
-                            tait.EstimateAirTime(
+                            airTime.EstimateAirTime(
                                 LinkFrame.HeaderLength + LinkFrame.InfoHeaderLength + _model.PayloadSize),
                             _model.ToStreamOptions(settings.TxDelayMilliseconds, settings.CentreHz),
                             token).ConfigureAwait(false)

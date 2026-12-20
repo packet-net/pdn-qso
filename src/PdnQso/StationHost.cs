@@ -4,6 +4,7 @@ using PdnQso.Config;
 using PdnQso.Link;
 using PdnQso.Link.Audio;
 using PdnQso.Link.Devices;
+using PdnQso.Link.Host;
 using PdnQso.Link.Logging;
 using PdnQso.Link.Tait;
 
@@ -107,6 +108,12 @@ public sealed class StationHost : IAsyncDisposable
                 return;
             }
 
+            if (config.ToNinoTncSettings() is NinoTncSettings nino)
+            {
+                await StartNinoAsync(config, nino, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             DeviceString device = DeviceString.Parse(config.Device);
             int rate = ModemCatalog.DspRateFor(config.Mode);
 
@@ -194,6 +201,44 @@ public sealed class StationHost : IAsyncDisposable
         station.Start();
         Config = config;
         Note($"station: {config.Callsign} on {station.DeviceName}, {config.Mode}, frames up to "
+            + $"{station.MaxFrameBytes} bytes"
+            + (MonitorOnly ? " (monitor only, transmitter locked out)" : ""));
+        StationChanged?.Invoke(station);
+    }
+
+    /// <summary>
+    /// Brings up a station on the NinoTNC native host interface. No audio device, no power
+    /// control and no Morse ident: the modem keys and modulates itself and the firmware image
+    /// fixes the over-air mode.
+    /// </summary>
+    private async Task StartNinoAsync(
+        QsoConfig config, NinoTncSettings settings, CancellationToken cancellationToken)
+    {
+        _frameLog = config.ResolvedFrameLogPath is string logPath ? FrameLogWriter.Open(logPath) : null;
+        HostModemStation station;
+        try
+        {
+            station = await HostModemStation
+                .OpenAsync(
+                    config.ToStationOptions(), settings, canTransmit: !MonitorOnly, _frameLog,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            if (_frameLog is not null)
+            {
+                await _frameLog.DisposeAsync().ConfigureAwait(false);
+                _frameLog = null;
+            }
+
+            throw;
+        }
+
+        _station = station;
+        station.Start();
+        Config = config;
+        Note($"station: {config.Callsign} on {station.DeviceName}, {station.Mode}, frames up to "
             + $"{station.MaxFrameBytes} bytes"
             + (MonitorOnly ? " (monitor only, transmitter locked out)" : ""));
         StationChanged?.Invoke(station);
