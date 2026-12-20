@@ -235,7 +235,8 @@ public sealed record CommandLine
                                TM8100/TM8200 on its serial port, tait:<port>[,<baud>], or a
                                NinoTNC running the native host firmware, nino:<port>[,<baud>]
            --mode <mode>       a modem mode, e.g. bpsk300, qpsk2400, ms110d-wn13; on a Tait,
-                               tait-ffsk or tait-sdm; on a NinoTNC host modem, nino-host
+                               tait-ffsk or tait-sdm; on a NinoTNC host modem, afsk1200,
+                               qpsk600 or qpsk3600, matching the firmware image
            --callsign <call>   CALL or CALL-SSID
            --monitor-only      never transmit: listen, show and log only
            -h, --help          this

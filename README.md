@@ -11,7 +11,7 @@ Four things to do with it, in one full-screen keyboard-only UI that works over s
 | **File** | a transfer in either direction, with the receiver's have/need count | rateless fountain-coded blocks and small status frames |
 | **Perf** | frames sent, heard and delivered, goodput, mean and worst SNR, round-trip time, time on air | a scripted stream of numbered frames, or a ping-pong |
 
-Five devices: a **FlexRadio** 6000-series over the LAN (DAX audio, PTT and power), any **sound card** with a CM108 PTT widget, a public **UberSDR** web receiver for listening only, a **Tait TM8100/TM8200** on its serial port running its own modem, and a **NinoTNC** on USB serial running the native host interface firmware. Any mode pdn-soundmodem ships: the packet modes, the FreeDV datac modes, the MIL-STD-188-110D waveforms. On a Tait, its FFSK modem in Transparent mode, or its Short Data Messages. On a NinoTNC, the firmware image's fixed over-air mode through the version 2 host protocol.
+Five devices: a **FlexRadio** 6000-series over the LAN (DAX audio, PTT and power), any **sound card** with a CM108 PTT widget, a public **UberSDR** web receiver for listening only, a **Tait TM8100/TM8200** on its serial port running its own modem, and a **NinoTNC** on USB serial running the native host interface firmware. Any mode pdn-soundmodem ships: the packet modes, the FreeDV datac modes, the MIL-STD-188-110D waveforms. On a Tait, its FFSK modem in Transparent mode, or its Short Data Messages. On a NinoTNC, the firmware image's over-air mode (`afsk1200`, `qpsk600` or `qpsk3600`) through the version 2 host protocol.
 
 Everything it sends is an ordinary AX.25 UI frame inside the modem's own framing, so a monitor, a node or the daemon's frame log sees well-formed traffic and this tool coexists on a shared channel rather than jamming it.
 
@@ -38,7 +38,7 @@ The first run has no config, so it asks four questions and writes the answers to
 
 1. **The radio.** It lists this machine's sound cards, looks on the network for a FlexRadio, takes an UberSDR host if you would rather listen to somebody else's receiver, and offers a Tait radio or a NinoTNC native host modem on a serial port.
 2. **Your callsign**, with an SSID if you want one (`M0LTE-7`).
-3. **The mode**, from everything pdn-soundmodem ships, on a Tait the radio's own two, or `nino-host` on a NinoTNC host modem.
+3. **The mode**, from everything pdn-soundmodem ships, on a Tait the radio's own two, or the image's over-air mode (`afsk1200`, `qpsk600` or `qpsk3600`) on a NinoTNC host modem.
 4. **Where in the audio passband to put it**, in Hz, and for a Flex or an UberSDR the RF frequency the audio centre is to land on. A Tait or a NinoTNC host modem has no audio, so it is not asked.
 
 Everything after that is the settings dialog on **F5**. Nothing is hidden in a file you have to hand-edit.
@@ -63,7 +63,7 @@ pdn-qso --monitor-only                      listen and log, never transmit
 pdn-qso --device flex:discover --mode qpsk2400 --callsign M0LTE-7
 pdn-qso --config /etc/pdn-qso-test.json     a second instance with its own settings
 pdn-qso --device tait:/dev/ttyUSB0 --mode tait-sdm
-pdn-qso --device nino:/dev/ttyACM0 --mode nino-host
+pdn-qso --device nino:/dev/ttyACM0 --mode qpsk600
 ```
 
 `--device`, `--mode` and `--callsign` are for that session only and are never written back.
@@ -78,7 +78,7 @@ pdn-qso --device nino:/dev/ttyACM0 --mode nino-host
   - **`tait-sdm`**: the radio's Short Data Messages. Each frame is one binary SDM, so it is small: 125 bytes at most, which is about 105 characters of chat and a 103-byte file block. Chat lines and file blocks are cut down to fit automatically; a Perf payload over 107 bytes, or a file name over 67 bytes, is refused with the limit. SDMs have to be enabled in both radios' programming, with CCDI SDM output on. Frames go to **Tait SDM to** in the settings, `********` (every radio) by default, or a radio's eight-character data identity. The radio's carrier sense works here, so the station waits for a clear channel as it does on audio.
 
   The support comes from packet.net's [`Packet.Ax25.Radio.Tait`](https://www.nuget.org/packages/Packet.Ax25.Radio.Tait) (Transparent mode) and [`M0LTE.Tait.Ccdi`](https://www.nuget.org/packages/M0LTE.Tait.Ccdi) (SDM).
-- **NinoTNC native host modem** (`nino:/dev/ttyACM0`, or `nino:<port>,<baud>` if its serial port does not run at 57600): a NinoTNC running the custom firmware with the native binary host interface, wired up through the packet.net [`Packet.ModemHost`](https://www.nuget.org/packages/Packet.ModemHost) contract. The firmware image fixes the over-air mode, so the pdn-qso mode is always `nino-host`; the header line in the log shows the mode reported by the modem (for example `600 QPSK IL2P+CRC (NinoTNC mode 9)`). There is no audio, no PTT line, no audio centre and no Morse ident: the modem keys, sends and reports exact transmit completion itself. The host interface supports frames up to 512 bytes and reports channel busy, congestion and occupancy. The modem keeps one identity per boot; if the board already has a different callsign, reset it or use the callsign it has.
+- **NinoTNC native host modem** (`nino:/dev/ttyACM0`, or `nino:<port>,<baud>` if its serial port does not run at 57600): a NinoTNC running the custom firmware with the native binary host interface, wired up through the packet.net [`Packet.ModemHost`](https://www.nuget.org/packages/Packet.ModemHost) contract. Set the mode to the over-air mode the firmware image runs, using the same name as pdn-soundmodem: `afsk1200` for the 1200 AFSK mule, `qpsk600` for NinoTNC mode 9 or `qpsk3600` for mode 5. There is no audio, no PTT line, no audio centre and no Morse ident: the modem keys, sends and reports exact transmit completion itself. The host interface supports frames up to 512 bytes and reports channel busy, congestion and occupancy. The modem keeps one identity per boot; if the board already has a different callsign, reset it or use the callsign it has.
 
 ## Two stations on one machine, no radio at all
 

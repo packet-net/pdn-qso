@@ -76,16 +76,16 @@ public static class FirstRunWizard
             tait
                 ? "The radio's own modem. Both ends have to be on the same one."
                 : nino
-                    ? "The NinoTNC native host interface. The firmware image fixes the over-air mode."
+                    ? "The NinoTNC firmware image's over-air mode. Both ends have to be on the same one."
                     : "The modem. Both ends have to be on the same one.",
             tait
                 ? [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))]
                 : nino
-                    ? [new Choice($"{NinoModes.Host,-22} {NinoModes.Describe(NinoModes.Host)}", NinoModes.Host)]
+                    ? [.. NinoModes.All.Select(m => new Choice($"{m,-22} {NinoModes.Describe(m)}", m))]
                     : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))],
             tait && !TaitModes.IsTait(config.Mode)
                 ? TaitModes.Ffsk
-                : nino && !NinoModes.IsNino(config.Mode) ? NinoModes.Host : config.Mode);
+                : nino && !NinoModes.IsSupported(config.Mode) ? NinoModes.Qpsk600 : config.Mode);
         if (mode is null)
         {
             return null;
@@ -93,7 +93,7 @@ public static class FirstRunWizard
 
         config = config with { Mode = mode.Trim() };
 
-        if (ModemCatalog.IsKnown(config.Mode) && ModemCatalog.AcceptsCentreFrequency(config.Mode))
+        if (!nino && ModemCatalog.IsKnown(config.Mode) && ModemCatalog.AcceptsCentreFrequency(config.Mode))
         {
             double suggested =
                 ModemCatalog.DefaultCentreFrequencyFor(config.Mode) ?? 1500;

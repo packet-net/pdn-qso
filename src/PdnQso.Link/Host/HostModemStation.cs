@@ -20,6 +20,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     private readonly StationOptions _options;
     private readonly IPacketModem _modem;
     private readonly string _deviceName;
+    private readonly string _mode;
     private readonly FrameLogWriter? _frameLog;
     private readonly TimeProvider _time;
     private readonly int _maxFrameBytes;
@@ -36,6 +37,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     /// <summary>Builds a station over an already connected host-interface modem.</summary>
     /// <param name="options">Callsign and channel patience.</param>
     /// <param name="modem">The modem; the station owns it and disposes it.</param>
+    /// <param name="mode">The over-air mode, e.g. <c>qpsk600</c>.</param>
     /// <param name="deviceName">Where the modem is, for the status bar and log.</param>
     /// <param name="canTransmit">False to lock the transmitter out.</param>
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
@@ -43,17 +45,19 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     /// <param name="maxFrameBytes">Largest AX.25 frame the modem carries.</param>
     /// <param name="bitRateBps">The modem's bit rate, for the Perf air-time estimate.</param>
     public HostModemStation(
-        StationOptions options, IPacketModem modem, string deviceName, bool canTransmit = true,
+        StationOptions options, IPacketModem modem, string mode, string deviceName, bool canTransmit = true,
         FrameLogWriter? frameLog = null, TimeProvider? timeProvider = null,
         int maxFrameBytes = NinoTncWire.MaxDatagram, int bitRateBps = 1_200)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(modem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mode);
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceName);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFrameBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bitRateBps);
         _options = options;
         _modem = modem;
+        _mode = mode;
         _deviceName = deviceName;
         CanTransmit = canTransmit;
         _frameLog = frameLog;
@@ -65,15 +69,17 @@ public sealed class HostModemStation : IStation, IAirTimeSource
 
     /// <summary>Opens a NinoTNC native host modem and builds a station over it.</summary>
     /// <param name="options">Callsign and channel patience.</param>
+    /// <param name="mode">The over-air mode the firmware image runs, e.g. <c>qpsk600</c>.</param>
     /// <param name="settings">Serial port and rate.</param>
     /// <param name="canTransmit">False to lock the transmitter out.</param>
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
     /// <param name="cancellationToken">Cancels the open before the port is touched.</param>
     public static async Task<HostModemStation> OpenAsync(
-        StationOptions options, NinoTncSettings settings, bool canTransmit = true,
+        StationOptions options, string mode, NinoTncSettings settings, bool canTransmit = true,
         FrameLogWriter? frameLog = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mode);
         ArgumentNullException.ThrowIfNull(settings);
         NinoTncHostModem modem = await NinoTncHostModem
             .OpenAsync(settings.PortName, settings.BaudRate, cancellationToken: cancellationToken)
@@ -91,7 +97,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
             }
 
             return new HostModemStation(
-                options, modem, $"nino:{settings.PortName}", canTransmit, frameLog,
+                options, modem, mode, $"nino:{settings.PortName}", canTransmit, frameLog,
                 maxFrameBytes: modem.MaxDatagramBytes, bitRateBps: modem.BitRateBps);
         }
         catch
@@ -105,7 +111,7 @@ public sealed class HostModemStation : IStation, IAirTimeSource
     public string Callsign { get; }
 
     /// <inheritdoc />
-    public string Mode => NinoModes.Host;
+    public string Mode => _mode;
 
     /// <inheritdoc />
     public string DeviceName => _deviceName;

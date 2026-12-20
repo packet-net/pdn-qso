@@ -326,35 +326,31 @@ public class QsoConfigTests : IDisposable
         read.PerfCsvPath.Should().BeNull();
     }
 
-    private static QsoConfig Nino(string mode = NinoModes.Host) => new()
+    private static QsoConfig Nino(string mode = NinoModes.Qpsk600) => new()
     {
         Device = "nino:/dev/ttyACM0",
         Callsign = "M0LTE-7",
         Mode = mode,
     };
 
-    [Fact]
-    public void A_NinoTnc_Native_Host_Modem_Will_Start()
+    [Theory]
+    [InlineData(NinoModes.Afsk1200)]
+    [InlineData(NinoModes.Qpsk600)]
+    [InlineData(NinoModes.Qpsk3600)]
+    public void A_NinoTnc_Native_Host_Modem_Will_Start_In_Its_Over_Air_Mode(string mode)
     {
-        Nino().Validate().Should().BeEmpty();
+        Nino(mode).Validate().Should().BeEmpty();
     }
 
     [Fact]
-    public void A_Nino_Host_Mode_On_A_Sound_Card_Is_Refused()
-    {
-        (Good() with { Mode = NinoModes.Host, AudioCentreHz = null }).Validate()
-            .Should().ContainSingle(p => p.Contains("nino:/dev/ttyACM0"));
-    }
-
-    [Fact]
-    public void A_Soundmodem_Mode_On_A_NinoTnc_Host_Modem_Is_Refused()
+    public void A_Mode_The_NinoTnc_Firmware_Does_Not_Run_Is_Refused()
     {
         (Nino() with { Mode = "bpsk300" }).Validate()
-            .Should().ContainSingle(p => p.Contains(NinoModes.Host));
+            .Should().ContainSingle(p => p.Contains("afsk1200, qpsk600, qpsk3600"));
     }
 
     [Fact]
-    public void A_Nino_Host_Mode_Takes_No_Audio_Centre()
+    public void A_Nino_Host_Device_Takes_No_Audio_Centre()
     {
         (Nino() with { AudioCentreHz = 1500 }).Validate()
             .Should().ContainSingle(p => p.StartsWith("Audio centre", StringComparison.Ordinal));

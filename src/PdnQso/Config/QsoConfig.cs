@@ -39,9 +39,10 @@ public sealed record QsoConfig
     /// <summary>This station's callsign, <c>CALL</c> or <c>CALL-SSID</c>.</summary>
     public string Callsign { get; init; } = "";
 
-    /// <summary>The modem mode, from <c>ModemCatalog.AllModes</c>, one of the Tait radio's own
-    /// (<see cref="TaitModes.All"/>) on a <c>tait:</c> device, or <c>nino-host</c> on a
-    /// <c>nino:</c> device.</summary>
+    /// <summary>The modem mode, from <c>ModemCatalog.AllModes</c>, or one of the Tait radio's
+    /// own (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On a <c>nino:</c> device it is
+    /// one of the over-air modes the NinoTNC host firmware runs, using the same names as
+    /// pdn-soundmodem (<see cref="NinoModes.All"/>).</summary>
     public string Mode { get; init; } = "bpsk300";
 
     /// <summary>The modem's audio centre in Hz; null takes the mode's own default.</summary>
@@ -170,9 +171,6 @@ public sealed record QsoConfig
     [JsonIgnore]
     public bool IsTaitMode => TaitModes.IsTait(Mode);
 
-    /// <summary>True when the mode is the NinoTNC native host interface.</summary>
-    [JsonIgnore]
-    public bool IsNinoMode => NinoModes.IsNino(Mode);
 
     /// <summary>
     /// This user's home directory. <c>DoNotVerify</c> throughout, like every other path here:
@@ -323,24 +321,19 @@ public sealed record QsoConfig
             problems.Add($"Device: {deviceError}");
         }
 
-        if (NinoModes.IsNino(Mode))
+        if (device is NinoDeviceString)
         {
-            if (device is not null and not NinoDeviceString)
+            if (!NinoModes.IsSupported(Mode))
             {
                 problems.Add(
-                    $"Mode: {NinoModes.Host} is a NinoTNC native host modem mode, so the device "
-                    + "has to be the modem: nino:/dev/ttyACM0.");
+                    $"Mode: {Mode} is not a mode the NinoTNC native host firmware runs. "
+                    + $"Use one of {string.Join(", ", NinoModes.All)}.");
             }
-
-            if (AudioCentreHz is not null)
+            else if (AudioCentreHz is not null)
             {
-                problems.Add($"Audio centre: {NinoModes.Host} has no audio. Leave it blank.");
+                problems.Add(
+                    "Audio centre: a NinoTNC host modem has no audio path. Leave it blank.");
             }
-        }
-        else if (device is NinoDeviceString)
-        {
-            problems.Add(
-                $"Mode: a NinoTNC native host modem runs {NinoModes.Host}.");
         }
         else if (TaitModes.IsTait(Mode))
         {

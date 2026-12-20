@@ -28,7 +28,7 @@ public enum DeviceKind
 
     /// <summary>
     /// A NinoTNC running the native host interface firmware over USB serial:
-    /// <c>nino:&lt;port&gt;[,&lt;baud&gt;]</c>. No audio; it goes with the <c>nino-host</c> mode.
+    /// <c>nino:&lt;port&gt;[,&lt;baud&gt;]</c>. No audio; it runs one of the NinoTNC over-air modes.
     /// </summary>
     Nino,
 }
@@ -343,7 +343,7 @@ public sealed record TaitDeviceString(string Text, string Port, int Baud) : Devi
 
 /// <summary>
 /// A NinoTNC running the native host interface firmware, on its USB serial port. The firmware
-/// image fixes the over-air mode, so this goes with <c>nino-host</c>.
+/// image fixes the over-air mode, named after its pdn-soundmodem equivalent.
 /// </summary>
 /// <param name="Text">The string as written.</param>
 /// <param name="Port">The serial port, e.g. <c>/dev/ttyACM0</c>.</param>

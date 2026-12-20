@@ -220,8 +220,8 @@ public sealed class StationHost : IAsyncDisposable
         {
             station = await HostModemStation
                 .OpenAsync(
-                    config.ToStationOptions(), settings, canTransmit: !MonitorOnly, _frameLog,
-                    cancellationToken)
+                    config.ToStationOptions(), config.Mode, settings, canTransmit: !MonitorOnly,
+                    _frameLog, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
