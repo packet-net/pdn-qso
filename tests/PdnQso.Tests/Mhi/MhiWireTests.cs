@@ -74,6 +74,8 @@ public class MhiWireTests
     {
         byte[] payload = MhiWire.EncodeHello("pdn-qso");
 
+        MhiWire.EncodeFrame(MhiWire.MsgHello, payload).Should().Equal(
+            Convert.FromHexString("0003010101010101021006010180020701010B0770646E2D71736FD95900"));
         payload[0].Should().Be(1);
         payload[1].Should().Be(1);
         BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(2, 2)).Should().Be(640);
