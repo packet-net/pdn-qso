@@ -37,6 +37,9 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
     private readonly TimeSpan _helloTimeout;
     private ITimer? _heartbeat;
     private DateTimeOffset _lastWriteAt;
+    private long _lastReceiveTimestamp;
+    private int _leaseMs;
+    private uint _nextWireTag;
     private ModemCapabilities _capabilities = ModemCapabilities.PlainModem;
     private uint _protocolFeatures;
     private uint _clockHz = 57_604;
@@ -315,36 +318,41 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             return SendResult.TooLarge;
         }
 
-        uint wireTag = unchecked((uint)tag.Value);
-        byte[] payload = MhiWire.EncodeSend(
-            datagram, to, from, wireTag, protocol,
-            priority == SendPriority.Expedited, reportWanted);
-        byte[] response = Request(
-            MhiWire.MsgSend, payload, MhiWire.MsgSendResponse);
-        var reader = new WireReader(response);
-        _ = reader.U16(); // corr_seq
-        byte result = reader.U8();
-        reader.RequireEnd();
-        switch (result)
+        lock (_requestLock)
         {
-            case 0:
-                lock (_stateLock)
+            Outstanding send;
+            lock (_stateLock)
+            {
+                Outstanding existing = _outstanding.Find(entry => entry.Tag == tag);
+                uint wireTag = existing.WireTag;
+                if (wireTag == 0)
                 {
-                    if (!_closed)
+                    do
                     {
-                        _outstanding.Add(new Outstanding(tag, wireTag));
+                        wireTag = ++_nextWireTag;
                     }
+                    while (wireTag == 0 || _outstanding.Exists(entry => entry.WireTag == wireTag));
                 }
 
-                return SendResult.Accepted;
-            case 1:
-                return SendResult.TooLarge;
-            case 2:
-                return SendResult.QueueFull;
-            case 3:
-                return SendResult.NoIdentity;
-            default:
-                throw new InvalidOperationException($"unknown SEND result {result}");
+                send = new Outstanding(tag, wireTag);
+            }
+
+            byte[] payload = MhiWire.EncodeSend(
+                datagram, to, from, send.WireTag, protocol,
+                priority == SendPriority.Expedited, reportWanted);
+            byte[] response = Request(MhiWire.MsgSend, payload, MhiWire.MsgSendResponse, send);
+            var reader = new WireReader(response);
+            _ = reader.U16();
+            byte result = reader.U8();
+            reader.RequireEnd();
+            return result switch
+            {
+                0 => SendResult.Accepted,
+                1 => SendResult.TooLarge,
+                2 => SendResult.QueueFull,
+                3 => SendResult.NoIdentity,
+                _ => throw new InvalidOperationException($"unknown SEND result {result}"),
+            };
         }
     }
 
@@ -356,9 +364,28 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             return 0;
         }
 
-        byte[] request = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(request, unchecked((uint)tag.Value));
-        return ParseCount(Request(MhiWire.MsgCancelTag, request, MhiWire.MsgCancelResponse));
+        lock (_requestLock)
+        {
+            uint wireTag;
+            lock (_stateLock)
+            {
+                if (_closed)
+                {
+                    throw new InvalidOperationException("modem closed");
+                }
+
+                wireTag = _outstanding.Find(entry => entry.Tag == tag).WireTag;
+            }
+
+            if (wireTag == 0)
+            {
+                return 0;
+            }
+
+            byte[] request = new byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(request, wireTag);
+            return ParseCount(Request(MhiWire.MsgCancelTag, request, MhiWire.MsgCancelResponse));
+        }
     }
 
     /// <inheritdoc />
@@ -454,12 +481,12 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         return count;
     }
 
-    private byte[] Request(byte messageType, byte[] payload, byte responseType)
+    private byte[] Request(byte messageType, byte[] payload, byte responseType, Outstanding? send = null)
     {
         lock (_requestLock)
         {
             ushort seq;
-            var state = new RequestState();
+            var state = new RequestState { ResponseType = responseType, Send = send };
             lock (_stateLock)
             {
                 if (_closed)
@@ -542,6 +569,13 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
 
                 return response;
             }
+            catch (TimeoutException) when (send.HasValue)
+            {
+                // Admission is indeterminate. End this adapter session rather than
+                // let a late response or outcome be attributed to later work.
+                CloseCore();
+                throw;
+            }
             finally
             {
                 lock (_stateLock)
@@ -573,6 +607,13 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             {
                 return;
             }
+        }
+
+        if (_leaseMs > 0 && _time.GetElapsedTime(
+            Interlocked.Read(ref _lastReceiveTimestamp)) >= TimeSpan.FromMilliseconds(_leaseMs))
+        {
+            CloseCore();
+            return;
         }
 
         lock (_writeLock)
@@ -773,6 +814,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             {
                 if (_pendingRequest is { } pending && message.Ack == pending.Seq)
                 {
+                    MarkPeerSeen();
                     pending.Acked.Set();
                 }
             }
@@ -814,6 +856,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
 
         if (accepted || duplicate)
         {
+            MarkPeerSeen();
             WriteFrame(MhiWire.MsgAck, [], ack: message.Seq);
         }
 
@@ -830,7 +873,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             case MhiWire.MsgSnapshotResponse:
             case MhiWire.MsgConfigResponse:
             case MhiWire.MsgMetaList:
-                CompleteRequest(message.Payload);
+                CompleteRequest(message.Type, message.Payload);
                 break;
             case MhiWire.MsgTransmitted:
                 HandleTransmitted(message.Payload);
@@ -878,7 +921,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         uint clockHz = reader.U32();
         uint capabilityBits = reader.U32();
         uint features = reader.U32();
-        _ = reader.U16(); // lease_ms
+        ushort leaseMs = reader.U16();
         uint ackTimeout = reader.U32();
         byte nameLength = reader.U8();
         string modemName = Encoding.UTF8.GetString(reader.Take(nameLength));
@@ -895,6 +938,8 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         _ackTimeoutMs = (int)Math.Clamp(ackTimeout, 50u, 10_000u);
         _modemName = modemName;
         _firmwareVersion = firmwareVersion;
+        _leaseMs = leaseMs;
+        MarkPeerSeen();
         _helloSeen.Set();
     }
 
@@ -921,13 +966,16 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         _ = reader.U32();
         ulong tick = reader.U64();
         reader.RequireEnd();
+        MarkPeerSeen();
         if (_clockHz != 0)
         {
             Interlocked.Exchange(ref _nowSecondsBits, BitConverter.DoubleToInt64Bits(tick / (double)_clockHz));
         }
     }
 
-    private void CompleteRequest(byte[] payload)
+    private void MarkPeerSeen() => Interlocked.Exchange(ref _lastReceiveTimestamp, _time.GetTimestamp());
+
+    private void CompleteRequest(byte type, byte[] payload)
     {
         if (payload.Length < 2)
         {
@@ -937,8 +985,14 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         ushort corr = BinaryPrimitives.ReadUInt16LittleEndian(payload);
         lock (_stateLock)
         {
-            if (_pendingRequest is { } pending && pending.Seq == corr)
+            if (!_closed && _pendingRequest is { } pending && pending.Seq == corr
+                && pending.ResponseType == type && pending.Response is null)
             {
+                if (pending.Send is { } send && payload.Length == 3 && payload[2] == 0)
+                {
+                    _outstanding.Add(send);
+                }
+
                 pending.Response = payload;
                 pending.Responded.Set();
             }
@@ -965,18 +1019,14 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         double time = _clockHz == 0 ? 0 : timeTicks / (double)_clockHz;
         double airtime = _clockHz == 0 ? 0 : airtimeTicks / (double)_clockHz;
         int? format = formatRaw == 0xFFFF ? null : formatRaw;
-        HostTag tag = TakeOutstanding(wireTag);
-        var evt = new TransmittedEvent(
-            tag, to, (int)Math.Min(burst, int.MaxValue), format, rateBps,
-            airtime, time, 0, 0);
         lock (_eventLock)
         {
-            if (_closed)
+            if (!_closed && TakeOutstanding(wireTag) is { } tag)
             {
-                return;
+                Transmitted?.Invoke(new TransmittedEvent(
+                    tag, to, (int)Math.Min(burst, int.MaxValue), format, rateBps,
+                    airtime, time, 0, 0));
             }
-
-            Transmitted?.Invoke(evt);
         }
     }
 
@@ -994,20 +1044,16 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             3 => DropReason.LinkClosed,
             _ => DropReason.Cancelled,
         };
-        HostTag tag = TakeOutstanding(wireTag);
-        var evt = new DroppedEvent(tag, drop);
         lock (_eventLock)
         {
-            if (_closed)
+            if (!_closed && TakeOutstanding(wireTag) is { } tag)
             {
-                return;
+                Dropped?.Invoke(new DroppedEvent(tag, drop));
             }
-
-            Dropped?.Invoke(evt);
         }
     }
 
-    private HostTag TakeOutstanding(uint wireTag)
+    private HostTag? TakeOutstanding(uint wireTag)
     {
         lock (_stateLock)
         {
@@ -1022,7 +1068,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             }
         }
 
-        return new HostTag(wireTag);
+        return null;
     }
 
     private void HandleReceived(byte[] payload)
@@ -1218,7 +1264,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
                 _closed = true;
                 drops = [.. _outstanding];
                 _outstanding.Clear();
-                if (_pendingRequest is { } pending)
+                if (_pendingRequest is { Response: null } pending)
                 {
                     pending.Failed = true;
                     pending.Acked.Set();
@@ -1243,6 +1289,10 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
     private sealed class RequestState : IDisposable
     {
         public ushort Seq { get; set; }
+
+        public byte ResponseType { get; init; }
+
+        public Outstanding? Send { get; init; }
 
         public ManualResetEventSlim Acked { get; } = new(false);
 
