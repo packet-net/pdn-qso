@@ -125,6 +125,8 @@ public class MhiModemTests
         public volatile bool IgnorePing;
         public ushort LeaseMs { get; init; } = 5000;
         public uint LastWireTag => _lastTag;
+        public uint LastCancelledWireTag { get; private set; }
+        public int PingCount { get; private set; }
 
         public string? Identity { get; private set; }
 
@@ -212,7 +214,13 @@ public class MhiModemTests
                 case MhiWire.MsgAck:
                 case MhiWire.MsgPong:
                     break;
-                case MhiWire.MsgPing when !IgnorePing:
+                case MhiWire.MsgPing:
+                    PingCount++;
+                    if (IgnorePing)
+                    {
+                        break;
+                    }
+
                     byte[] pong = new byte[12];
                     msg.Payload.CopyTo(pong, 0);
                     BinaryPrimitives.WriteUInt64LittleEndian(pong.AsSpan(4), 123_456);
@@ -228,6 +236,8 @@ public class MhiModemTests
                     HandleMetaGet(msg);
                     break;
                 case MhiWire.MsgCancelTag:
+                    LastCancelledWireTag = BinaryPrimitives.ReadUInt32LittleEndian(msg.Payload);
+                    goto case MhiWire.MsgCancelAddress;
                 case MhiWire.MsgCancelAddress:
                     SendReliable(MhiWire.MsgCancelResponse, Response(msg.Seq, [0, 0]));
                     break;
@@ -521,6 +531,10 @@ public class MhiModemTests
         secondWireTag.Should().NotBe(firstWireTag);
         modem.Send(new byte[] { 3 }, LinkAddress.Everyone, from, 0, second, false, SendPriority.Ordinary).Should().Be(SendResult.Accepted);
         peer.LastWireTag.Should().Be(secondWireTag);
+        modem.Cancel(first).Should().Be(0);
+        peer.LastCancelledWireTag.Should().Be(firstWireTag);
+        modem.Cancel(second).Should().Be(0);
+        peer.LastCancelledWireTag.Should().Be(secondWireTag);
 
         peer.SendTransmittedFor(secondWireTag);
         peer.SendTransmittedFor(secondWireTag);
@@ -546,6 +560,7 @@ public class MhiModemTests
             .Should().Be(SendResult.Accepted);
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(8));
         drops.Should().Equal(new DroppedEvent(tag, DropReason.LinkClosed));
+        peer.PingCount.Should().BeGreaterThan(0);
     }
 
 }
