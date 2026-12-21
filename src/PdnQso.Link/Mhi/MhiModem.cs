@@ -6,7 +6,7 @@ using Packet.ModemHost;
 namespace PdnQso.Link.Mhi;
 
 /// <summary>
-/// A modem speaking the version 2 serial Modem Host Interface (MHI) profile, seen through Packet.ModemHost.
+/// A modem speaking the draft serial Modem Host Interface (MHI) profile, seen through Packet.ModemHost.
 /// </summary>
 /// <remarks>
 /// <para>

@@ -5,7 +5,7 @@ using Packet.ModemHost;
 namespace PdnQso.Link.Mhi;
 
 /// <summary>
-/// Framing and message codec for the version 2 serial profile of the Modem Host Interface (MHI).
+/// Framing and message codec for the draft serial profile of the Modem Host Interface (MHI).
 /// </summary>
 /// <remarks>
 /// The wire protocol is COBS framed with a CRC-16/X.25 over a 9-byte header, payload and the
@@ -15,7 +15,7 @@ namespace PdnQso.Link.Mhi;
 public static class MhiWire
 {
     /// <summary>The wire protocol version this client speaks.</summary>
-    public const byte Version = 2;
+    public const byte Version = 1;
 
     /// <summary>Length of the fixed message header.</summary>
     public const int HeaderSize = 9;
@@ -23,7 +23,7 @@ public static class MhiWire
     /// <summary>Largest decoded frame accepted by the modem profile.</summary>
     public const int MaxDecodedFrame = 640;
 
-    /// <summary>Largest datagram the version 2 serial MHI profile carries.</summary>
+    /// <summary>Largest datagram the draft serial MHI profile carries.</summary>
     public const int MaxDatagram = 512;
 
     /// <summary>Host feature bit: metadata requests are available.</summary>
@@ -290,7 +290,7 @@ public static class MhiWire
         return true;
     }
 
-    /// <summary>Builds the version 2 HELLO payload.</summary>
+    /// <summary>Builds the MHI HELLO payload.</summary>
     public static byte[] EncodeHello(string clientName, ushort hostMaxFrame = MaxDecodedFrame, uint hostFeatures = HostFeatures)
     {
         byte[] name = Encoding.UTF8.GetBytes(clientName);
