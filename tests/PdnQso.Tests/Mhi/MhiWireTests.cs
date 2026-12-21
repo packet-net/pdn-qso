@@ -12,10 +12,10 @@ namespace PdnQso.Tests.Host;
 public class MhiWireTests
 {
     [Theory]
-    [InlineData(0x04, "78563412", 0, 0, "0003020401010101020407785634129DD900")]
-    [InlineData(0x03, "", 0, 65535, "000302030103FFFF010103459000")]
-    [InlineData(0x2a, "", 1, 0, "0004022A01010101010103EB2500")]
-    public void Matches_Mhi_V2_Conformance_Vectors(
+    [InlineData(0x04, "78563412", 0, 0, "0003010401010101020407785634126AD700")]
+    [InlineData(0x03, "", 0, 65535, "000301030103FFFF010103424600")]
+    [InlineData(0x2a, "", 1, 0, "0004012A01010101010103ECF300")]
+    public void Matches_Mhi_Conformance_Vectors(
         byte type, string payload, ushort seq, ushort ack, string encoded)
     {
         MhiWire.EncodeFrame(type, Convert.FromHexString(payload), seq, ack)
@@ -63,19 +63,19 @@ public class MhiWireTests
         MhiWire.TryDecodeFrame(decoded, out _).Should().BeFalse();
 
         byte[] wrongVersion = MhiWire.CobsDecode(frame[1..^1]);
-        wrongVersion[0] = 1;
+        wrongVersion[0] = 2;
         ushort crc = MhiWire.Crc16X25(wrongVersion.AsSpan(0, wrongVersion.Length - 2));
         BinaryPrimitives.WriteUInt16LittleEndian(wrongVersion.AsSpan(wrongVersion.Length - 2), crc);
         MhiWire.TryDecodeFrame(wrongVersion, out _).Should().BeFalse();
     }
 
     [Fact]
-    public void Hello_Carries_Version_Two_And_The_Host_Feature_Mask()
+    public void Hello_Carries_The_Wire_Version_And_The_Host_Feature_Mask()
     {
         byte[] payload = MhiWire.EncodeHello("pdn-qso");
 
-        payload[0].Should().Be(2);
-        payload[1].Should().Be(2);
+        payload[0].Should().Be(1);
+        payload[1].Should().Be(1);
         BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(2, 2)).Should().Be(640);
         BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(4, 4)).Should().Be(0x07);
         payload[8].Should().Be(7);

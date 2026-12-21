@@ -8,7 +8,7 @@ namespace PdnQso.Tests.Host;
 
 /// <summary>
 /// The MHI driver over an in-memory wire peer that speaks the firmware side
-/// of the version 2 protocol: handshake, metadata, identity, a send with its outcome, an
+/// of the MHI draft: handshake, metadata, identity, a send with its outcome, an
 /// inbound datagram and the link-closed lifetime sequence.
 /// </summary>
 public class MhiModemTests
@@ -252,7 +252,7 @@ public class MhiModemTests
             byte[] name = "N9600A native modem"u8.ToArray();
             byte[] version = "0.4.0"u8.ToArray();
             var payload = new List<byte>();
-            payload.Add(2);
+            payload.Add(1);
             AddU16(payload, 640);
             AddU16(payload, 512);
             AddU32(payload, 57_604);
