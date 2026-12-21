@@ -11,6 +11,17 @@ namespace PdnQso.Tests.Host;
 /// </summary>
 public class MhiWireTests
 {
+    [Theory]
+    [InlineData(0x04, "78563412", 0, 0, "0003020401010101020407785634129DD900")]
+    [InlineData(0x03, "", 0, 65535, "000302030103FFFF010103459000")]
+    [InlineData(0x2a, "", 1, 0, "0004022A01010101010103EB2500")]
+    public void Matches_Mhi_V2_Conformance_Vectors(
+        byte type, string payload, ushort seq, ushort ack, string encoded)
+    {
+        MhiWire.EncodeFrame(type, Convert.FromHexString(payload), seq, ack)
+            .Should().Equal(Convert.FromHexString(encoded));
+    }
+
     [Fact]
     public void Crc16X25_Matches_The_Standard_Check_Value_And_Uses_Little_Endian_On_The_Wire()
     {

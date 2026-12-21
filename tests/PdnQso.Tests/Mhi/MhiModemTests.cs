@@ -121,6 +121,10 @@ public class MhiModemTests
         public Stream ClientStream => _client;
 
         public volatile bool HoldTransmit;
+        public volatile bool CloseAfterTransmit;
+        public volatile bool IgnorePing;
+        public ushort LeaseMs { get; init; } = 5000;
+        public uint LastWireTag => _lastTag;
 
         public string? Identity { get; private set; }
 
@@ -208,7 +212,7 @@ public class MhiModemTests
                 case MhiWire.MsgAck:
                 case MhiWire.MsgPong:
                     break;
-                case MhiWire.MsgPing:
+                case MhiWire.MsgPing when !IgnorePing:
                     byte[] pong = new byte[12];
                     msg.Payload.CopyTo(pong, 0);
                     BinaryPrimitives.WriteUInt64LittleEndian(pong.AsSpan(4), 123_456);
@@ -233,7 +237,7 @@ public class MhiModemTests
             }
         }
 
-        private static byte[] HelloAck()
+        private byte[] HelloAck()
         {
             byte[] name = "N9600A native modem"u8.ToArray();
             byte[] version = "0.4.0"u8.ToArray();
@@ -244,7 +248,7 @@ public class MhiModemTests
             AddU32(payload, 57_604);
             AddU32(payload, 0x070E);
             AddU32(payload, 0x07);
-            AddU16(payload, 5_000);
+            AddU16(payload, LeaseMs);
             AddU32(payload, 400);
             payload.Add((byte)name.Length);
             payload.AddRange(name);
@@ -334,8 +338,14 @@ public class MhiModemTests
             if (!HoldTransmit)
             {
                 SendTransmitted(_lastTag, _lastTo, LastProtocol);
+                if (CloseAfterTransmit)
+                {
+                    SendClose();
+                }
             }
         }
+
+        public void SendTransmittedFor(uint wireTag) => SendTransmitted(wireTag, _lastTo, LastProtocol);
 
         public void SendTransmittedForLast() => SendTransmitted(_lastTag, _lastTo, LastProtocol);
 
@@ -469,4 +479,73 @@ public class MhiModemTests
             0, new HostTag(0x56), false, SendPriority.Ordinary);
         sendAfterClose.Should().Throw<InvalidOperationException>().WithMessage("*closed*");
     }
+    [Fact]
+    public async Task Immediate_Outcome_And_Close_Leave_No_Second_Outcome()
+    {
+        using var peer = new FakeFirmwarePeer { CloseAfterTransmit = true };
+        using var modem = MhiModem.Connect(peer.ClientStream);
+        modem.SetIdentity("M0LTE").Should().Be(IdentityResult.Accepted);
+        var completed = new List<HostTag>();
+        var drops = new List<DroppedEvent>();
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        modem.Transmitted += evt => completed.Add(evt.Tag);
+        modem.Dropped += drops.Add;
+        modem.Closed += () => closed.TrySetResult();
+
+        var originalTag = new HostTag(long.MaxValue);
+        modem.Send(new byte[] { 1 }, LinkAddress.Everyone, LinkAddress.FromAscii("M0LTE"), 0, originalTag, false, SendPriority.Ordinary)
+            .Should().Be(SendResult.Accepted);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        completed.Should().Equal(originalTag);
+        drops.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Overlapping_Low_Bits_And_Repeated_Host_Tags_Round_Trip()
+    {
+        using var peer = new FakeFirmwarePeer { HoldTransmit = true };
+        using var modem = MhiModem.Connect(peer.ClientStream);
+        modem.SetIdentity("M0LTE").Should().Be(IdentityResult.Accepted);
+        LinkAddress from = LinkAddress.FromAscii("M0LTE");
+        var first = new HostTag(7);
+        var second = new HostTag((1L << 32) + 7);
+        var outcomes = new List<HostTag>();
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        modem.Transmitted += evt => outcomes.Add(evt.Tag);
+        modem.Closed += () => closed.TrySetResult();
+
+        modem.Send(new byte[] { 1 }, LinkAddress.Everyone, from, 0, first, false, SendPriority.Ordinary).Should().Be(SendResult.Accepted);
+        uint firstWireTag = peer.LastWireTag;
+        modem.Send(new byte[] { 2 }, LinkAddress.Everyone, from, 0, second, false, SendPriority.Ordinary).Should().Be(SendResult.Accepted);
+        uint secondWireTag = peer.LastWireTag;
+        secondWireTag.Should().NotBe(firstWireTag);
+        modem.Send(new byte[] { 3 }, LinkAddress.Everyone, from, 0, second, false, SendPriority.Ordinary).Should().Be(SendResult.Accepted);
+        peer.LastWireTag.Should().Be(secondWireTag);
+
+        peer.SendTransmittedFor(secondWireTag);
+        peer.SendTransmittedFor(secondWireTag);
+        peer.SendTransmittedFor(firstWireTag);
+        peer.SendClose();
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        outcomes.Should().Equal(second, second, first);
+    }
+
+    [Fact]
+    public async Task Silent_Peer_Closes_With_LinkClosed_Even_Though_Heartbeat_Writes_Succeed()
+    {
+        using var peer = new FakeFirmwarePeer { HoldTransmit = true, IgnorePing = true, LeaseMs = 2400 };
+        using var modem = MhiModem.Connect(peer.ClientStream);
+        modem.SetIdentity("M0LTE").Should().Be(IdentityResult.Accepted);
+        var drops = new List<DroppedEvent>();
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        modem.Dropped += drops.Add;
+        modem.Closed += () => closed.TrySetResult();
+
+        var tag = new HostTag(37);
+        modem.Send(new byte[] { 1 }, LinkAddress.Everyone, LinkAddress.FromAscii("M0LTE"), 0, tag, false, SendPriority.Ordinary)
+            .Should().Be(SendResult.Accepted);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        drops.Should().Equal(new DroppedEvent(tag, DropReason.LinkClosed));
+    }
+
 }

@@ -36,7 +36,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
     private readonly List<Outstanding> _outstanding = [];
     private readonly TimeSpan _helloTimeout;
     private ITimer? _heartbeat;
-    private DateTimeOffset _lastWriteAt;
+    private long _lastWriteTimestamp;
     private long _lastReceiveTimestamp;
     private int _leaseMs;
     private uint _nextWireTag;
@@ -68,7 +68,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
         _owner = owner;
         _time = time;
         _helloTimeout = helloTimeout;
-        _lastWriteAt = time.GetUtcNow();
+        _lastWriteTimestamp = time.GetTimestamp();
         _reader = new Thread(ReadLoop)
         {
             IsBackground = true,
@@ -609,8 +609,8 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             }
         }
 
-        if (_leaseMs > 0 && _time.GetElapsedTime(
-            Interlocked.Read(ref _lastReceiveTimestamp)) >= TimeSpan.FromMilliseconds(_leaseMs))
+        TimeSpan receiveSilence = _time.GetElapsedTime(Interlocked.Read(ref _lastReceiveTimestamp));
+        if (_leaseMs > 0 && receiveSilence >= TimeSpan.FromMilliseconds(_leaseMs))
         {
             CloseCore();
             return;
@@ -618,7 +618,8 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
 
         lock (_writeLock)
         {
-            due = !_closed && _time.GetUtcNow() - _lastWriteAt >= TimeSpan.FromSeconds(1);
+            due = !_closed && (receiveSilence >= TimeSpan.FromSeconds(1)
+                || _time.GetElapsedTime(_lastWriteTimestamp) >= TimeSpan.FromSeconds(1));
         }
 
         if (!due)
@@ -706,7 +707,7 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
             try
             {
                 _stream.Write(frame, 0, frame.Length);
-                _lastWriteAt = _time.GetUtcNow();
+                _lastWriteTimestamp = _time.GetTimestamp();
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
             {
@@ -804,7 +805,16 @@ public sealed class MhiModem : IPacketModem, IModemLifetime, IDisposable
 
         if (message.Type == MhiWire.MsgHelloAck)
         {
-            HandleHelloAck(message.Payload);
+            if (!_helloSeen.IsSet)
+            {
+                HandleHelloAck(message.Payload);
+            }
+
+            return;
+        }
+
+        if (!_helloSeen.IsSet)
+        {
             return;
         }
 
