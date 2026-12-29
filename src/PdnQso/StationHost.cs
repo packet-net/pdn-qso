@@ -161,7 +161,7 @@ public sealed class StationHost : IAsyncDisposable
 
                 LinkStation station = LinkStation.Create(
                     config.ToStationOptions(), opened, config.Mode, config.ToModemOptions(), _frameLog,
-                    _time);
+                    _time, config.CarrierSense, Note);
                 _station = station;
                 station.Start();
             }
@@ -302,7 +302,8 @@ public sealed class StationHost : IAsyncDisposable
                 _stateDirectory,
                 _frameLog,
                 _time,
-                Note);
+                Note,
+                config.CarrierSense);
             _station = station;
             station.Start();
         }

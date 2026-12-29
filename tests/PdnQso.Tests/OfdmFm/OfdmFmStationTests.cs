@@ -56,7 +56,7 @@ public class OfdmFmStationTests
         public event Action<BurstFinishedEvent>? BurstFinished;
         public event Action<TransmittedEvent>? Transmitted;
         public event Action<DroppedEvent>? Dropped;
-        public event Action<LinkStateEvent>? LinkState { add { } remove { } }
+        public event Action<LinkStateEvent>? LinkState;
         public event Action<ChannelBusyEvent>? ChannelBusy;
         public event Action<PathReportEvent>? PathReport { add { } remove { } }
         public event Action<BurstNotDecodedEvent>? BurstNotDecoded { add { } remove { } }
@@ -113,6 +113,8 @@ public class OfdmFmStationTests
 
         public void EmitChannelBusy(bool busy) =>
             ChannelBusy?.Invoke(new ChannelBusyEvent(busy));
+
+        public void EmitLinkState(LinkStateEvent state) => LinkState?.Invoke(state);
 
         public int Cancel(HostTag tag)
         {
@@ -646,6 +648,65 @@ public class OfdmFmStationTests
         build.Should().Throw<InvalidOperationException>();
         owned.Disposed.Should().BeTrue();
         device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Link_State_Changes_Reach_The_Station_Log_As_Diagnostics()
+    {
+        var lines = new ConcurrentQueue<string>();
+        var logged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new FakeModem();
+        var time = new VirtualClock();
+        var station = new OfdmFmStation(
+            Options(), new FakeDevice(), fake,
+            new SoundModemChannel(OfdmFmStation.SampleRate, time, randomSeed: 1),
+            timeProvider: time,
+            log: line =>
+            {
+                lines.Enqueue(line);
+                if (line.Contains("G0OLD-1", StringComparison.Ordinal))
+                {
+                    logged.TrySetResult();
+                }
+            });
+        await using var owned = station;
+
+        fake.EmitLinkState(new LinkStateEvent(
+            LinkAddress.FromAscii("G0OLD-1"), Located: true, Format: 1,
+            RateBitsPerSecond: 12_000, RecommendedRateBitsPerSecond: 6000,
+            DatagramRoom: 200, LinkKnowledge.Report, AgeSeconds: 5, Gone: false,
+            BurstRoom: 0, ReplyWaitTypicalSeconds: null, ReplyWaitUpperSeconds: null,
+            PathState: LinkPathState.Up));
+        await logged.Task;
+
+        lines.Should().Contain(l => l.Contains("ofdm-fm: G0OLD-1 12.0 kbit/s out", StringComparison.Ordinal)
+                                    && l.Contains("path up", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_Missing_Tait_Carrier_Port_Falls_Back_To_Audio_With_A_Reason()
+    {
+        string missing = Path.Combine(
+            Path.GetTempPath(), "pdnqso-missing-tait-fm-" + Guid.NewGuid().ToString("N"));
+        var logged = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var station = new OfdmFmStation(
+            Options(),
+            new FakeDevice(),
+            stateDirectory: null,
+            timeProvider: new VirtualClock(),
+            log: line => logged.TrySetResult(line),
+            carrierSense: new CarrierSenseSettings
+            {
+                Kind = CarrierSenseKind.TaitCcdi,
+                TaitPort = missing,
+            });
+        await using var owned = station;
+
+        station.CarrierSense.Source.Should().Be(CarrierSenseSource.Audio);
+        station.CarrierSense.Problem.Should().Contain("Tait CCDI").And.Contain(missing);
+        station.CarrierSense.LinkDown.Should().BeTrue();
+        string line = await logged.Task;
+        line.Should().Contain("cannot open").And.Contain(missing);
     }
 
     [Fact]

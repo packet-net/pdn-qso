@@ -88,6 +88,17 @@ public sealed record QsoConfig
     /// per cent of the mixer's range on a sound card); null leaves whatever is there.</summary>
     public double? Power { get; init; }
 
+    /// <summary>Where carrier sense comes from: audio/modem by default, or a Tait radio's
+    /// CCDI control port with its own DCD and RSSI.</summary>
+    public CarrierSenseSettings CarrierSense { get; init; } = new();
+
+    /// <summary>RX monitor listening volume in dB, clamped to -40..0 (never gain).</summary>
+    public double RxMonitorDb
+    {
+        get;
+        init => field = double.IsFinite(value) ? Math.Clamp(value, -40, 0) : -12;
+    } = -12;
+
     /// <summary>Which PTT line a sound card keys with: <c>none</c>, <c>cm108</c>, <c>serial</c>.</summary>
     public string PttType { get; init; } = "none";
 

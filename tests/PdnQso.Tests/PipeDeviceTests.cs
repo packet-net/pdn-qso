@@ -100,13 +100,22 @@ public class PipeDeviceTests
                 DeviceString.Parse($"pipe:{btoa},{atob},{rate}"), rate);
 
             var edges = new List<bool>();
-            device.PttChanged += keyed => edges.Add(keyed);
+            var edgesDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            device.PttChanged += keyed =>
+            {
+                edges.Add(keyed);
+                if (edges.Count == 2)
+                {
+                    edgesDone.TrySetResult();
+                }
+            };
 
             await using var station = Station.Create(Options("M0LTE-7"), device, Mode);
             station.Start();
             station.Transmitting.Should().BeFalse();
 
             await station.SendAsync(station.Frame(LinkFrameType.Hello, 1));
+            await edgesDone.Task;
 
             edges.Should().Equal([true, false], "keyed for the burst and dropped after it");
             station.Transmitting.Should().BeFalse("a transmitter left keyed is the one failure that matters");

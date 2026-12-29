@@ -96,12 +96,28 @@ over a `SoundModemChannel` fixed at 48000 Hz, and this station talks to it throu
   `IAirTimeSource` estimates Perf's air time from the last rate the modem reported, falling back
   to the first-contact rate before the first burst, because the real rate is chosen per burst.
   Received frames carry no SNR: the host's quality figure is not on the band-tracker scale.
-  `Busy` is the host's channel-busy indication or an open receive bracket, not our own keyup, so
-  the DCD lamp and the file receiver's quiet wait still work.
+  `Busy` is the carrier source, the host's channel-busy indication or an open receive bracket,
+  not our own keyup, so the DCD lamp and the file receiver's quiet wait still work.
+- **Diagnostics.** The host's trace and link-state events go to `OfdmFmDiagnostics`: Flow lines
+  always reach the log pane, Detail lines are token-bucketed (12/s, burst 60) with one suppressed
+  summary line, and link states name the peer, rate each way, room per burst, knowledge and path
+  state. The library is asked for `TraceLevel.Detail`.
+- **Carrier sense.** `CarrierSenseSettings` selects audio FM squelch shape (the default for
+  OFDM-FM's 48 kHz channel, and the modem's own detectors for the catalogue modes) or a Tait
+  TM8100/TM8200 CCDI control port. `RadioCarrier` opens the port, enables PROGRESS messages, polls
+  RSSI and exposes `IChannelBusySource`/`IBusyReadingSource`; any open failure, refused/lost
+  PROGRESS, faulted link or failing RSSI falls open to the audio fallback with a logged reason and
+  a `CarrierSenseStatus.Problem`. `ICarrierSenseFeature` lets the status bar show `AUDIO` or
+  `RADIO` beside the DCD lamp, with the radio's RSSI, and main logs source changes and failures.
+- **Local listening.** `Station` and `OfdmFmStation` implement `IReceiveAudioFeature`, raising
+  received blocks only while not transmitting. F7 creates an `RxAudioMonitor` over
+  `AlsaAudioOutput("default", rate)` with a bounded ring buffer and software volume from
+  `QsoConfig.RxMonitorDb` (clamped -40 to 0 dB), muted while transmitting and stopped on station
+  change or dispose.
 
 ## 6. The UI
 
-Terminal.Gui 2.4.x. Layout: a status bar (device, mode, centre, power, PTT and DCD lamps, last SNR, correspondent); the **Monitor pane, always on screen** (every frame heard, scrolling, with callsigns, modem, SNR, offset and quality - full height when no activity is selected, a lower pane otherwise); a main pane for the active activity (Chat, File, Perf); F-keys for switching activity and for the settings dialog. Settings (all in the dialog, persisted to `~/.config/pdn-qso/config.json`): device string, callsign, correspondent, modem mode, audio centre, RF frequency, TX delay ms, audio in/out gain, power (watts on Flex with the read-back beside it; mixer percentage on a sound card), ident interval and callsign, ARQ timeouts and retries, fountain c/delta, frame-log path, and OFDM-FM's occupied-bandwidth cap in kHz (11 by default, 0 for no cap). First run, with no config: a wizard that lists ALSA cards, discovers Flex radios, or takes an UberSDR host, then the callsign, then the mode.
+Terminal.Gui 2.4.x. Layout: a status bar (device, mode, centre, power, PTT and DCD lamps, last SNR, correspondent); the **Monitor pane, always on screen** (every frame heard, scrolling, with callsigns, modem, SNR, offset and quality - full height when no activity is selected, a lower pane otherwise); a main pane for the active activity (Chat, File, Perf); F-keys for switching activity and for the settings dialog. Settings (all in the dialog, persisted to `~/.config/pdn-qso/config.json`): device string, callsign, correspondent, modem mode, audio centre, RF frequency, TX delay ms, audio in/out gain, power (watts on Flex with the read-back beside it; mixer percentage on a sound card), ident interval and callsign, ARQ timeouts and retries, fountain c/delta, frame-log path, OFDM-FM's occupied-bandwidth cap in kHz (11 by default, 0 for no cap), carrier-sense source (`audio` or `tait:PORT[,BAUD[,RSSI_DBM]]`) and RX listen volume in dB. First run, with no config: a wizard that lists ALSA cards, discovers Flex radios, or takes an UberSDR host, then the callsign, then the mode.
 
 ### 6a. What phase A2 added to this list
 

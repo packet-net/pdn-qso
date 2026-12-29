@@ -48,6 +48,25 @@ public class StationTests
     }
 
     [Fact]
+    public async Task Received_Audio_Is_Exposed_For_Local_Listening()
+    {
+        using AudioLink link = AudioLink.Create(Mode);
+        await using var a = new Station(Options("M0LTE-7"), link.DeviceA, link.ModemA, OpenBusyGate.Instance);
+        await using var b = new Station(Options("G0OLD-1"), link.DeviceB, link.ModemB, OpenBusyGate.Instance);
+        var received = new TaskCompletionSource<float[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.ReceiveAudio += samples => received.TrySetResult(samples.ToArray());
+        a.Start();
+        b.Start();
+
+        await a.SendAsync(a.Frame(LinkFrameType.Hello, 1));
+
+        float[] block = await received.Task;
+        block.Should().NotBeEmpty();
+        b.ReceiveAudioRate.Should().Be(link.SampleRate);
+        b.CarrierSense.Source.Should().Be(CarrierSenseSource.Audio);
+    }
+
+    [Fact]
     public async Task Both_Ends_Can_Send_To_Each_Other()
     {
         using AudioLink link = AudioLink.Create(Mode);

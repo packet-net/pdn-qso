@@ -24,7 +24,9 @@ public readonly record struct StatusSnapshot(
     bool Dcd,
     double? LastSnrDb,
     string? Correspondent,
-    bool MonitorOnly);
+    bool MonitorOnly,
+    string? CarrierSource = null,
+    double? CarrierRssiDbm = null);
 
 /// <summary>
 /// The status bar of design.md section 6, as a pure function: device, mode, centre, power with
@@ -45,6 +47,15 @@ public static class StatusLine
         line.Append(status.MonitorOnly ? "[MONITOR] " : "");
         line.Append(status.Ptt ? "[TX ] " : "[   ] ");
         line.Append(status.Dcd ? "[DCD] " : "[   ] ");
+        if (!string.IsNullOrWhiteSpace(status.CarrierSource))
+        {
+            line.Append(status.CarrierSource).Append(' ');
+            if (status.CarrierRssiDbm is double rssi)
+            {
+                line.Append(string.Create(CultureInfo.InvariantCulture, $"{rssi:0} dBm "));
+            }
+        }
+
         line.Append(status.Device).Append("  ");
         line.Append(status.Mode);
 

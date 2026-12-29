@@ -1,5 +1,6 @@
 using System.Globalization;
 using PdnQso.Config;
+using PdnQso.Link.Devices;
 using Terminal.Gui.App;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
@@ -27,7 +28,7 @@ public static class SettingsDialog
     internal static int LabelWidth => 15;
     internal static int FieldWidth => 18;
     internal static int SecondColumn => 36;
-    internal static int RowsPerColumn => 18;
+    internal static int RowsPerColumn => 19;
     internal static readonly string FooterText =
         "Blank = default. Device, mode or centre changes restart.";
 
@@ -61,7 +62,7 @@ public static class SettingsDialog
             return false;
         }
 
-        if (RowsPerColumn > 18)
+        if (RowsPerColumn > 19)
         {
             problem = $"{RowsPerColumn} rows collide with the footer and buttons on 24 lines";
             return false;
@@ -90,7 +91,7 @@ public static class SettingsDialog
         {
             Title = "Settings",
             Width = Dim.Fill(2),
-            Height = Dim.Fill(1),
+            Height = Dim.Fill(0),
         };
 
         var fields = new Fields(dialog, current);
@@ -156,6 +157,7 @@ public static class SettingsDialog
         private readonly CheckBox _lowerSideband;
         private readonly TextField _taitFfskBaud;
         private readonly TextField _taitSdmDestination;
+        private readonly TextField _carrierSense;
 
         private readonly CheckBox _identEnabled;
         private readonly TextField _identCallsign;
@@ -175,6 +177,7 @@ public static class SettingsDialog
         private readonly TextField _uberSdrPassword;
         private readonly CheckBox _useMixerPower;
         private readonly TextField _ofdmFmBandwidth;
+        private readonly TextField _rxMonitorDb;
 
         public Fields(View parent, QsoConfig config)
         {
@@ -197,6 +200,8 @@ public static class SettingsDialog
             _lowerSideband = Check(parent, 1, ref left, "Lower sideband", config.LowerSideband);
             _taitFfskBaud = Add(parent, 1, ref left, "Tait FFSK baud", Text(config.TaitFfskBaud));
             _taitSdmDestination = Add(parent, 1, ref left, "Tait SDM to", config.TaitSdmDestination);
+            _carrierSense = Add(
+                parent, 1, ref left, "Carrier sense", CarrierSenseSpec.Format(config.CarrierSense));
 
             int right = 0;
             _identEnabled = Check(parent, SecondColumn, ref right, "Ident enabled", config.IdentEnabled);
@@ -220,6 +225,8 @@ public static class SettingsDialog
             _ofdmFmBandwidth = Add(
                 parent, SecondColumn, ref right, "OFDM-FM cap",
                 Text(config.OfdmFmBandwidthKhz));
+            _rxMonitorDb = Add(
+                parent, SecondColumn, ref right, "RX listen dB", Text(config.RxMonitorDb));
 
             parent.Add(new Label
             {
@@ -258,6 +265,8 @@ public static class SettingsDialog
                 PttDevice = Empty(_pttDevice),
                 PttGpio = Integer(_pttGpio, "PTT GPIO", current.PttGpio, badNumbers),
                 PttSerialLine = _pttSerialLine.Text.Trim().ToLowerInvariant(),
+                CarrierSense = current.CarrierSense,
+                RxMonitorDb = Double(_rxMonitorDb, "RX listen dB", current.RxMonitorDb, badNumbers),
                 LowerSideband = _lowerSideband.Value == CheckState.Checked,
                 TaitFfskBaud = Integer(_taitFfskBaud, "Tait FFSK baud", current.TaitFfskBaud, badNumbers),
                 TaitSdmDestination = _taitSdmDestination.Text.Trim().ToUpperInvariant() is { Length: > 0 } sdmTo
@@ -291,6 +300,13 @@ public static class SettingsDialog
                 return false;
             }
 
+            if (!CarrierSenseSpec.TryParse(_carrierSense.Text, out CarrierSenseSettings carrierSense, out string? csError))
+            {
+                problem = csError;
+                return false;
+            }
+
+            candidate = candidate with { CarrierSense = carrierSense };
             IReadOnlyList<string> problems = candidate.Validate();
             if (problems.Count > 0)
             {

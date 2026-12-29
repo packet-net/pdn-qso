@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Threading.Channels;
 using M0LTE.OfdmFm;
 using Packet.ModemHost;
+using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -37,7 +38,8 @@ namespace PdnQso.Link.OfdmFm;
 /// before a send the modem would refuse.
 /// </para>
 /// </remarks>
-public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
+public sealed class OfdmFmStation :
+    IStation, IAirTimeSource, IStationFrameLimit, ICarrierSenseFeature, IReceiveAudioFeature
 {
     /// <summary>The mode name pdn-soundmodem gives this station.</summary>
     public const string ModeName = OfdmFmFramePort.ModeName;
@@ -85,6 +87,12 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private FrameLogWriter? _frameLog;
     private TimeProvider _time = TimeProvider.System;
     private Action<string>? _log;
+    private FmShapeBusyDetector? _audioCarrier;
+    private RadioCarrier? _radioCarrier;
+    private CarrierSenseSettings _carrierSenseSettings = new();
+    private OfdmFmDiagnostics? _diagnostics;
+    private OfdmFmStationHost? _traceHost;
+    private Action<TraceEvent>? _traceHandler;
     private readonly SemaphoreSlim _transmit = new(1, 1);
     private readonly object _sendGate = new();
     private readonly object _waitingLock = new();
@@ -139,7 +147,9 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     /// <param name="stateDirectory">Where the identification note is kept, or null for none.</param>
     /// <param name="frameLog">Where to record every frame heard and sent; null for no log.</param>
     /// <param name="timeProvider">Clock for the host's timers; the system clock when omitted.</param>
-    /// <param name="log">Where the host's notices go.</param>
+    /// <param name="log">Where the host's notices and diagnostics go.</param>
+    /// <param name="carrierSense">Where carrier sense comes from: audio FM squelch shape by
+    /// default, or a Tait radio's CCDI control port.</param>
     public OfdmFmStation(
         StationOptions options,
         IAudioDevice device,
@@ -147,11 +157,13 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         string? stateDirectory = null,
         FrameLogWriter? frameLog = null,
         TimeProvider? timeProvider = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        CarrierSenseSettings? carrierSense = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(device);
         OfdmFmStationHost? host = null;
+        RadioCarrier? radioCarrier = null;
         try
         {
             options = Normalise(options);
@@ -160,7 +172,18 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
 
             TimeProvider time = timeProvider ?? TimeProvider.System;
             string identity = BaseCallsign(options.Callsign);
-            var channel = new SoundModemChannel(SampleRate, time, audioFallback: true);
+            var audioCarrier = new FmShapeBusyDetector(SampleRate);
+            if (carrierSense?.Kind == CarrierSenseKind.TaitCcdi)
+            {
+                radioCarrier = RadioCarrier.Open(carrierSense, QueueLog, audioCarrier, time);
+            }
+
+            IChannelBusySource busySource =
+                radioCarrier is { Opened: true } ? radioCarrier : audioCarrier;
+            var channel = new SoundModemChannel(
+                SampleRate, time, channelBusySource: busySource, audioFallback: false);
+            var diagnostics = new OfdmFmDiagnostics(
+                line => QueueLog("ofdm-fm: " + line), time);
 
             IdentificationNote? note = null;
             if (!string.IsNullOrWhiteSpace(stateDirectory))
@@ -179,6 +202,8 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 OccupiedBandwidthKhz = occupiedBandwidthKhz,
             });
             host.Notice += line => QueueLog("ofdm-fm: " + line);
+            host.Trace += diagnostics.Trace;
+            host.TraceLevel = TraceLevel.Detail;
             if (note is not null)
             {
                 IdentificationNote identNote = note;
@@ -192,6 +217,12 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                     $"the OFDM-FM station refused the callsign \"{identity}\"");
             }
 
+            _audioCarrier = audioCarrier;
+            _radioCarrier = radioCarrier;
+            _carrierSenseSettings = carrierSense ?? new CarrierSenseSettings();
+            _diagnostics = diagnostics;
+            _traceHost = host;
+            _traceHandler = diagnostics.Trace;
             Initialise(
                 options, device, host, channel, host, host.AddOwnAddress, frameLog, time, log);
         }
@@ -203,7 +234,14 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             }
             finally
             {
-                device.Dispose();
+                try
+                {
+                    radioCarrier?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    device.Dispose();
+                }
             }
 
             throw;
@@ -246,9 +284,14 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                     $"the modem refused the callsign \"{BaseCallsign(options.Callsign)}\"");
             }
 
+            TimeProvider time = timeProvider ?? TimeProvider.System;
+            _audioCarrier = new FmShapeBusyDetector(SampleRate);
+            _carrierSenseSettings = new CarrierSenseSettings();
+            _diagnostics = new OfdmFmDiagnostics(
+                line => QueueLog("ofdm-fm: " + line), time);
             Initialise(
                 options, device, modem, channel, ownedModem, addOwnAddress: null, frameLog,
-                timeProvider ?? TimeProvider.System, log);
+                time, log);
         }
         catch
         {
@@ -283,8 +326,72 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         _deviceCanTransmit && _transmitterFault is null && !_rolledBack;
 
     /// <inheritdoc />
-    public bool Busy =>
-        !_device.Ptt && (Volatile.Read(ref _modemBusy) != 0 || Volatile.Read(ref _brackets) > 0);
+    public bool Busy
+    {
+        get
+        {
+            if (_device.Ptt)
+            {
+                return false;
+            }
+
+            bool? carrier = _radioCarrier is { Opened: true } ? _radioCarrier.Busy : _audioCarrier?.Busy;
+            return carrier == true
+                || Volatile.Read(ref _modemBusy) != 0
+                || Volatile.Read(ref _brackets) > 0;
+        }
+    }
+
+    /// <inheritdoc />
+    public CarrierSenseStatus CarrierSense
+    {
+        get
+        {
+            BusyReading? audioReading = _audioCarrier?.BusyReading;
+            const string AudioDescription = "FM squelch shape from the receiver audio";
+            if (_radioCarrier is { Opened: true } radio)
+            {
+                if (radio.RadioBusy is not null)
+                {
+                    BusyReading? reading = radio.BusyReading;
+                    return new CarrierSenseStatus(
+                        CarrierSenseSource.Radio, radio.Description, radio.LastRssiDbm,
+                        reading?.LevelDb, reading?.ThresholdDb, radio.LinkDown, radio.Problem);
+                }
+
+                return new CarrierSenseStatus(
+                    CarrierSenseSource.Audio,
+                    AudioDescription,
+                    radio.LastRssiDbm,
+                    audioReading?.LevelDb,
+                    audioReading?.ThresholdDb,
+                    radio.LinkDown,
+                    radio.Problem ?? $"{radio.Port}: waiting for the radio's first carrier report; using audio");
+            }
+
+            string? problem = null;
+            if (_carrierSenseSettings.Kind == CarrierSenseKind.TaitCcdi)
+            {
+                problem = _radioCarrier is { } failed
+                    ? $"{failed.Description} unavailable ({failed.Error}); using audio"
+                    : "Tait CCDI selected but no control port is set; using audio";
+            }
+
+            return new CarrierSenseStatus(
+                CarrierSenseSource.Audio,
+                AudioDescription,
+                DetectorLevelDb: audioReading?.LevelDb,
+                DetectorThresholdDb: audioReading?.ThresholdDb,
+                LinkDown: _radioCarrier is { } down && down.LinkDown,
+                Problem: problem);
+        }
+    }
+
+    /// <inheritdoc />
+    public int ReceiveAudioRate => _device.SampleRate;
+
+    /// <inheritdoc />
+    public event Action<ReadOnlyMemory<float>>? ReceiveAudio;
 
     /// <inheritdoc />
     public bool Transmitting => _device.Ptt;
@@ -634,6 +741,13 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             }
         }
 
+        if (_traceHost is not null && _traceHandler is not null)
+        {
+            _traceHost.Trace -= _traceHandler;
+            _traceHost = null;
+            _traceHandler = null;
+        }
+
         try
         {
             if (_ownedModem is not null)
@@ -655,8 +769,21 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             _modem.Receiving -= OnModemReceiving;
             _modem.BurstFinished -= OnModemBurstFinished;
             _modem.ChannelBusy -= OnModemChannelBusy;
+            _modem.LinkState -= OnModemLinkState;
             _channel.PttFailed -= OnPttFailed;
             _channel.TransmitRejected -= OnTransmitRejected;
+
+            if (_radioCarrier is not null)
+            {
+                try
+                {
+                    await _radioCarrier.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    QueueLog($"carrier sense: dispose failed - {e.Message}");
+                }
+            }
 
             _received.Writer.TryComplete();
             await WaitDeliveryAsync(onDeliveryThread).ConfigureAwait(false);
@@ -769,6 +896,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         _modem.Receiving += OnModemReceiving;
         _modem.BurstFinished += OnModemBurstFinished;
         _modem.ChannelBusy += OnModemChannelBusy;
+        _modem.LinkState += OnModemLinkState;
         _channel.PttFailed += OnPttFailed;
         _channel.TransmitRejected += OnTransmitRejected;
         _logPump = LogLoopAsync();
@@ -959,6 +1087,23 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             return;
         }
 
+        _audioCarrier?.Process(samples);
+        if (!_device.Ptt)
+        {
+            Action<ReadOnlyMemory<float>>? monitor = ReceiveAudio;
+            if (monitor is not null)
+            {
+                try
+                {
+                    monitor(new ReadOnlyMemory<float>(samples));
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    _ = e;
+                }
+            }
+        }
+
         _channel.ProcessReceive(samples);
     }
 
@@ -1067,6 +1212,19 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
 
     private void OnModemChannelBusy(ChannelBusyEvent e) =>
         Volatile.Write(ref _modemBusy, e.Busy ? 1 : 0);
+
+    private void OnModemLinkState(LinkStateEvent e)
+    {
+        if (e.RateBitsPerSecond is double rate && rate > 0)
+        {
+            lock (_waitingLock)
+            {
+                _lastRateBitsPerSecond = rate;
+            }
+        }
+
+        _diagnostics?.LinkState(e);
+    }
 
     private void OnPttFailed(Exception failure) =>
         QueueLog($"ofdm-fm: PTT failed - {failure.Message}");
