@@ -64,6 +64,7 @@ public sealed class TaitStation : IStation, IAirTimeSource, IStationFrameLimit
     /// <param name="mode">One of <see cref="TaitModes.All"/>.</param>
     /// <param name="canTransmit">False to lock the transmitter out.</param>
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
+    /// <param name="timeProvider">Clock for the station's waits; the system clock when omitted.</param>
     /// <param name="cancellationToken">Cancels the open.</param>
     /// <exception cref="ArgumentException"><paramref name="mode"/> is not a Tait mode.</exception>
     public static async Task<TaitStation> OpenAsync(
@@ -72,6 +73,7 @@ public sealed class TaitStation : IStation, IAirTimeSource, IStationFrameLimit
         string mode,
         bool canTransmit = true,
         FrameLogWriter? frameLog = null,
+        TimeProvider? timeProvider = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -87,7 +89,7 @@ public sealed class TaitStation : IStation, IAirTimeSource, IStationFrameLimit
 
         try
         {
-            return new TaitStation(options, link, canTransmit, frameLog);
+            return new TaitStation(options, link, canTransmit, frameLog, timeProvider);
         }
         catch
         {

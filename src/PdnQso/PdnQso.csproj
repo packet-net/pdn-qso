@@ -13,6 +13,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="PdnQso.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../PdnQso.Link/PdnQso.Link.csproj" />
   </ItemGroup>
 

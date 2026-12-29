@@ -126,24 +126,33 @@ public static class FirstRunWizard
         if (DeviceString.TryParse(config.Device, out parsed, out _)
             && parsed is FlexDeviceString or UberSdrDeviceString)
         {
-            string? rf = ChoiceDialog.Show(
-                app,
-                "RF frequency",
-                "Where the modem's audio centre is to land, in Hz (e.g. 145725000 for a 2 m FM channel).",
-                [],
-                config.RfFrequencyHz is double current
-                    ? current.ToString("0", CultureInfo.InvariantCulture)
-                    : "",
-                "Frequency in Hz. A FlexRadio tunes its dial from this and an UberSDR listens here.");
-            if (rf is null)
+            double rfHz;
+            while (true)
             {
-                return null;
+                string? rf = ChoiceDialog.Show(
+                    app,
+                    "RF frequency",
+                    "Where the modem's audio centre is to land, in Hz (e.g. 145725000 for a 2 m FM channel).",
+                    [],
+                    config.RfFrequencyHz is double current
+                        ? current.ToString("0", CultureInfo.InvariantCulture)
+                        : "",
+                    "Frequency in Hz. A FlexRadio tunes its dial from this and an UberSDR listens here.");
+                if (rf is null)
+                {
+                    return null;
+                }
+
+                if (TryParseRfFrequency(rf, out rfHz))
+                {
+                    break;
+                }
+
+                MessageBox.ErrorQuery(
+                    app, "RF frequency", "Enter a positive frequency in Hz, e.g. 145725000.", "OK");
             }
 
-            config = double.TryParse(
-                rf, NumberStyles.Float, CultureInfo.InvariantCulture, out double rfHz)
-                ? config with { RfFrequencyHz = rfHz }
-                : config with { RfFrequencyHz = null };
+            config = config with { RfFrequencyHz = rfHz };
         }
 
         IReadOnlyList<string> problems = config.Validate();
@@ -154,6 +163,21 @@ public static class FirstRunWizard
         }
 
         return config;
+    }
+
+    /// <summary>Parses a positive finite RF frequency in Hz; false with <paramref name="hz"/> 0
+    /// when the text is not one.</summary>
+    public static bool TryParseRfFrequency(string? text, out double hz)
+    {
+        if (double.TryParse(
+                text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out hz)
+            && double.IsFinite(hz) && hz > 0)
+        {
+            return true;
+        }
+
+        hz = 0;
+        return false;
     }
 
     /// <summary>The mode choices offered for <paramref name="device"/>.</summary>

@@ -171,6 +171,9 @@ public class PumpedAudioDeviceTests
         using var device = new PumpedAudioDevice(
             "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
         var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
+        channel.Csma.TxDelayMilliseconds = 0;
+        channel.Csma.TxTailMilliseconds = 0;
+        channel.Csma.Persistence = 255;
         var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         channel.PttFailed += failure => failed.TrySetResult(failure);
         using var stop = new CancellationTokenSource();
@@ -197,6 +200,113 @@ public class PumpedAudioDeviceTests
         Action run = () => device.RunTransmitterAsync(channel);
 
         run.Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task Disposing_waits_for_an_active_single_burst_before_closing_the_output()
+    {
+        var output = new BlockingOutput();
+        var ptt = new RecordingPtt();
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
+        Task send = device.TransmitAsync(new float[] { 0.25f });
+        await output.Entered.Task;
+
+        Task dispose = Task.Run(device.Dispose);
+        for (int i = 0; i < 200 && !dispose.IsCompleted; i++)
+        {
+            await Task.Yield();
+        }
+
+        dispose.IsCompleted.Should().BeFalse("dispose waits for the active burst");
+        output.Disposed.Should().BeFalse();
+        device.Ptt.Should().BeTrue("the transmitter stays keyed while its audio is going out");
+
+        output.Release.Set();
+        await send;
+        await dispose;
+        output.Disposed.Should().BeTrue();
+        output.DisposedWhileWriting.Should().BeFalse();
+        device.Ptt.Should().BeFalse();
+        ptt.Calls.Should().Equal(["key", "unkey"]);
+    }
+
+    [Fact]
+    public async Task A_blocked_ptt_subscriber_does_not_stop_disposal_unkeying()
+    {
+        var output = new CaptureOutput();
+        var unkeyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ptt = new SignalPtt(unkeyed);
+        var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
+        var keyedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseKeyed = new ManualResetEventSlim();
+        device.PttChanged += keyed =>
+        {
+            if (keyed)
+            {
+                keyedEntered.TrySetResult();
+                releaseKeyed.Wait();
+            }
+        };
+        var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
+        channel.Csma.TxDelayMilliseconds = 0;
+        channel.Csma.TxTailMilliseconds = 0;
+        channel.Csma.Persistence = 255;
+        using var stop = new CancellationTokenSource();
+        Task loop = device.RunTransmitterAsync(channel, stop.Token);
+        _ = channel.EnqueueTransmit(_ => [1f]);
+        await keyedEntered.Task;
+
+        Task dispose = Task.Run(device.Dispose);
+        await unkeyed.Task;
+        releaseKeyed.Set();
+        await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
+        await dispose;
+        device.Ptt.Should().BeFalse();
+    }
+
+    private sealed class BlockingOutput : IAudioOutput, IDisposable
+    {
+        public int SampleRate => 48_000;
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Release { get; } = new();
+        public bool Disposed { get; private set; }
+        public bool DisposedWhileWriting { get; private set; }
+
+        public void Write(ReadOnlySpan<float> samples)
+        {
+            Entered.TrySetResult();
+            Release.Wait();
+            if (Disposed)
+            {
+                DisposedWhileWriting = true;
+            }
+        }
+
+        public void Drain()
+        {
+        }
+
+        public void Dispose()
+        {
+            if (!Release.IsSet)
+            {
+                DisposedWhileWriting = true;
+            }
+
+            Disposed = true;
+        }
+    }
+
+    private sealed class SignalPtt(TaskCompletionSource unkeyed) : IPttControl
+    {
+        public void Key()
+        {
+        }
+
+        public void Unkey() => unkeyed.TrySetResult();
     }
 
     private sealed class ThrowingPtt : IPttControl

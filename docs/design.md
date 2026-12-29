@@ -86,8 +86,8 @@ over a `SoundModemChannel` fixed at 48000 Hz, and this station talks to it throu
   frame from another station and then addresses that peer unicast. Sending to everyone would
   otherwise pin every burst to the first-contact (slowest) format.
 - **Size and identity.** The station advertises the 331-byte whole-frame ceiling of one
-  first-contact burst (`IStationFrameLimit`), and `QsoConfig` cuts chat lines, file blocks and
-  Perf payloads to fit it. The licence callsign is sent to `SetIdentity` without its SSID; the
+  first-contact burst (`IStationFrameLimit`); `QsoConfig` cuts chat lines and file blocks to fit
+  it, and Perf validates and clamps its payload against the same limit. The licence callsign is sent to `SetIdentity` without its SSID; the
   in-band identification time is kept under `~/.local/share/pdn-qso/ofdm-fm/`. The host
   identifies in band, not in pdn-qso's Morse ident loop, so the Ident settings do not apply.
   The occupied-bandwidth cap is the dialog's OFDM-FM bandwidth in kHz, 11 by default and 0 for no

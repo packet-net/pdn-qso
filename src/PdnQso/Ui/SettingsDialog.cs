@@ -24,6 +24,46 @@ namespace PdnQso.Ui;
 /// </remarks>
 public static class SettingsDialog
 {
+    internal static int LabelWidth => 15;
+    internal static int FieldWidth => 18;
+    internal static int SecondColumn => 36;
+    internal static int RowsPerColumn => 18;
+    internal static readonly string FooterText =
+        "Blank = default. Device, mode or centre changes restart.";
+
+    /// <summary>Checks the fixed two-column form against the 80x24 terminal it must fit.</summary>
+    internal static bool FitsStandardTerminal(out string? problem)
+    {
+        int leftFieldEnd = 1 + LabelWidth + 1 + FieldWidth;
+        int rightFieldEnd = SecondColumn + LabelWidth + 1 + FieldWidth;
+        if (leftFieldEnd >= SecondColumn)
+        {
+            problem = $"left field ends at {leftFieldEnd}, not before column {SecondColumn}";
+            return false;
+        }
+
+        if (rightFieldEnd > 74)
+        {
+            problem = $"right field ends at {rightFieldEnd}, past the 74-column content width";
+            return false;
+        }
+
+        if (RowsPerColumn > 18)
+        {
+            problem = $"{RowsPerColumn} rows collide with the footer and buttons on 24 lines";
+            return false;
+        }
+
+        if (FooterText.Length > 74)
+        {
+            problem = $"footer is {FooterText.Length} characters, wider than the dialog";
+            return false;
+        }
+
+        problem = null;
+        return true;
+    }
+
     /// <summary>
     /// Shows the dialog over <paramref name="current"/> and returns what was saved, or null if
     /// the operator backed out.
@@ -84,9 +124,6 @@ public static class SettingsDialog
     /// <summary>Every editable field, laid out in two columns.</summary>
     private sealed class Fields
     {
-        private const int LabelWidth = 18;
-        private const int FieldWidth = 26;
-        private const int SecondColumn = 50;
 
         private readonly TextField _device;
         private readonly TextField _callsign;
@@ -134,16 +171,16 @@ public static class SettingsDialog
             _correspondent = Add(parent, 1, ref left, "Correspondent", config.Correspondent ?? "");
             _mode = Add(parent, 1, ref left, "Mode", config.Mode);
             _audioCentre = Add(parent, 1, ref left, "Audio centre Hz", Text(config.AudioCentreHz));
-            _rfFrequency = Add(parent, 1, ref left, "RF frequency Hz", Text(config.RfFrequencyHz));
+            _rfFrequency = Add(parent, 1, ref left, "RF freq Hz", Text(config.RfFrequencyHz));
             _txDelay = Add(parent, 1, ref left, "TX delay ms", Text(config.TxDelayMs));
             _inputGain = Add(parent, 1, ref left, "Audio in gain", Text(config.InputGain));
             _outputGain = Add(parent, 1, ref left, "Audio out gain", Text(config.OutputGain));
             _captureRate = Add(parent, 1, ref left, "Capture rate Hz", Text(config.CaptureRateHz));
             _power = Add(parent, 1, ref left, "Power (W or %)", Text(config.Power));
-            _pttType = Add(parent, 1, ref left, "PTT none/cm108/serial", config.PttType);
+            _pttType = Add(parent, 1, ref left, "PTT type", config.PttType);
             _pttDevice = Add(parent, 1, ref left, "PTT device", config.PttDevice ?? "");
             _pttGpio = Add(parent, 1, ref left, "PTT GPIO", Text(config.PttGpio));
-            _pttSerialLine = Add(parent, 1, ref left, "PTT line rts/dtr", config.PttSerialLine);
+            _pttSerialLine = Add(parent, 1, ref left, "PTT line", config.PttSerialLine);
             _lowerSideband = Check(parent, 1, ref left, "Lower sideband", config.LowerSideband);
             _taitFfskBaud = Add(parent, 1, ref left, "Tait FFSK baud", Text(config.TaitFfskBaud));
             _taitSdmDestination = Add(parent, 1, ref left, "Tait SDM to", config.TaitSdmDestination);
@@ -162,13 +199,13 @@ public static class SettingsDialog
             _downloadDirectory = Add(
                 parent, SecondColumn, ref right, "Downloads to", config.DownloadDirectory ?? "");
             _perfCsv = Add(parent, SecondColumn, ref right, "Perf CSV path", config.PerfCsvPath ?? "");
-            _flexDax = Add(parent, SecondColumn, ref right, "Flex DAX channel", config.FlexDaxChannel);
+            _flexDax = Add(parent, SecondColumn, ref right, "Flex DAX", config.FlexDaxChannel);
             _flexAntenna = Add(parent, SecondColumn, ref right, "Flex antenna", config.FlexAntenna);
             _uberSdrMode = Add(parent, SecondColumn, ref right, "UberSDR mode", config.UberSdrMode);
-            _uberSdrPassword = Add(parent, SecondColumn, ref right, "UberSDR password", config.UberSdrPassword ?? "");
+            _uberSdrPassword = Add(parent, SecondColumn, ref right, "UberSDR pass", config.UberSdrPassword ?? "");
             _useMixerPower = Check(parent, SecondColumn, ref right, "Mixer as power", config.UseMixerPower);
             _ofdmFmBandwidth = Add(
-                parent, SecondColumn, ref right, "OFDM-FM cap kHz",
+                parent, SecondColumn, ref right, "OFDM-FM cap",
                 Text(config.OfdmFmBandwidthKhz));
 
             parent.Add(new Label
@@ -177,7 +214,7 @@ public static class SettingsDialog
                 Y = Pos.AnchorEnd(2),
                 Width = Dim.Fill(2),
                 Height = 1,
-                Text = "Blank means the default. Changing the device, mode or centre restarts the station.",
+                Text = FooterText,
             });
         }
 

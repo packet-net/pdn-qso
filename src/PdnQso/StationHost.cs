@@ -207,7 +207,7 @@ public sealed class StationHost : IAsyncDisposable
             station = await TaitStation
                 .OpenAsync(
                     config.ToStationOptions(), tait, config.Mode, canTransmit: !MonitorOnly, _frameLog,
-                    cancellationToken)
+                    _time, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
@@ -245,7 +245,7 @@ public sealed class StationHost : IAsyncDisposable
             station = await MhiStation
                 .OpenAsync(
                     config.ToStationOptions(), config.Mode, settings, canTransmit: !MonitorOnly,
-                    _frameLog, cancellationToken)
+                    _frameLog, _time, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
@@ -338,8 +338,8 @@ public sealed class StationHost : IAsyncDisposable
             + (MonitorOnly ? " (monitor only, transmitter locked out)" : ""));
         Note(OfdmFmStation.Guidance);
 
-        StationChanged?.Invoke(_station);
         await ApplyPowerAsync(config, cancellationToken).ConfigureAwait(false);
+        StationChanged?.Invoke(_station);
     }
 
     /// <summary>Sets the power the config asks for, if the device has a power control.</summary>

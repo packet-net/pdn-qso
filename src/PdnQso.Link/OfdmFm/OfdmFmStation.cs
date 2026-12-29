@@ -113,7 +113,9 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private int _modemBusy;
     private int _receiveDroppedNoticed;
     private int _sendsInFlight;
+    private int _sendsDrainTarget;
     private int _deliveryHandlerThread;
+    private int _transmitHandlerThread;
     private int _logHandlerThread;
     private TaskCompletionSource? _sendsDrained;
     private volatile Exception? _transmitterFault;
@@ -122,6 +124,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private Task _logPump = Task.CompletedTask;
     private bool _deviceCanTransmit;
     private bool _started;
+    private bool _rolledBack;
     private volatile bool _disposed;
 
     /// <summary>Builds a station over a device and the real pdn-soundmodem OFDM-FM host.</summary>
@@ -304,6 +307,12 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     public void Start()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_rolledBack)
+        {
+            throw new InvalidOperationException(
+                "the OFDM-FM station failed to start and cannot be restarted; dispose it and build another");
+        }
+
         if (_started)
         {
             return;
@@ -332,6 +341,11 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             _device.SamplesReceived -= OnSamples;
             _transmitterStop.Cancel();
             _received.Writer.TryComplete();
+            _logs.Writer.TryComplete();
+            WaitFinished(_transmitter);
+            WaitFinished(_delivery);
+            WaitFinished(_logPump);
+            _rolledBack = true;
             throw;
         }
     }
@@ -393,6 +407,12 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 lock (_sendGate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (_transmitterFault is { } raceFault)
+                    {
+                        throw new InvalidOperationException(
+                            $"the OFDM-FM transmitter has stopped: {raceFault.Message}", raceFault);
+                    }
+
                     tagValue = Interlocked.Increment(ref _nextTag);
                     if (tagValue == 0)
                     {
@@ -472,7 +492,15 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             if (transmitted is not null)
             {
                 _ = LinkFrame.TryDecode(transmitted, out LinkFrame? link);
-                FrameTransmitted?.Invoke(link, transmitted);
+                Volatile.Write(ref _transmitHandlerThread, Environment.CurrentManagedThreadId);
+                try
+                {
+                    FrameTransmitted?.Invoke(link, transmitted);
+                }
+                finally
+                {
+                    Volatile.Write(ref _transmitHandlerThread, 0);
+                }
             }
         }
         finally
@@ -480,7 +508,8 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             TaskCompletionSource? drained = null;
             lock (_sendGate)
             {
-                if (--_sendsInFlight == 0)
+                --_sendsInFlight;
+                if (_sendsDrained is not null && _sendsInFlight <= _sendsDrainTarget)
                 {
                     drained = _sendsDrained;
                     _sendsDrained = null;
@@ -517,6 +546,13 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        bool onDeliveryThread =
+            Environment.CurrentManagedThreadId == Volatile.Read(ref _deliveryHandlerThread);
+        bool onTransmitThread =
+            Environment.CurrentManagedThreadId == Volatile.Read(ref _transmitHandlerThread);
+        bool onLogThread =
+            Environment.CurrentManagedThreadId == Volatile.Read(ref _logHandlerThread);
+
         lock (_sendGate)
         {
             if (_disposed)
@@ -533,9 +569,13 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
 
         FailPendingSends(new ObjectDisposedException(nameof(OfdmFmStation)));
         Task drained;
+        bool sendsQuiescent;
+        int drainTarget = onTransmitThread ? 1 : 0;
         lock (_sendGate)
         {
-            drained = _sendsInFlight == 0
+            _sendsDrainTarget = drainTarget;
+            sendsQuiescent = _sendsInFlight <= drainTarget;
+            drained = sendsQuiescent
                 ? Task.CompletedTask
                 : (_sendsDrained ??= new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously)).Task;
@@ -546,13 +586,16 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             try
             {
                 await drained.WaitAsync(TimeSpan.FromSeconds(2), _time).ConfigureAwait(false);
+                sendsQuiescent = true;
             }
             catch (TimeoutException)
             {
+                sendsQuiescent = false;
                 QueueLog("ofdm-fm: a send did not finish within 2 s while stopping");
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
+                sendsQuiescent = false;
                 QueueLog($"ofdm-fm: waiting for sends failed - {e.Message}");
             }
         }
@@ -582,9 +625,9 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             _channel.TransmitRejected -= OnTransmitRejected;
 
             _received.Writer.TryComplete();
-            await WaitDeliveryAsync().ConfigureAwait(false);
+            await WaitDeliveryAsync(onDeliveryThread).ConfigureAwait(false);
             _logs.Writer.TryComplete();
-            await WaitLogAsync().ConfigureAwait(false);
+            await WaitLogAsync(onLogThread).ConfigureAwait(false);
         }
         finally
         {
@@ -596,7 +639,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             {
                 try
                 {
-                    if (_frameLog is not null)
+                    if (_frameLog is not null && sendsQuiescent)
                     {
                         await _frameLog.DisposeAsync().ConfigureAwait(false);
                     }
@@ -604,7 +647,10 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 finally
                 {
                     _transmitterStop.Dispose();
-                    _transmit.Dispose();
+                    if (sendsQuiescent)
+                    {
+                        _transmit.Dispose();
+                    }
                 }
             }
         }
@@ -712,10 +758,45 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            _transmitterFault = e;
+            HandleTransmitterFault(e);
             QueueLog($"ofdm-fm: transmitter stopped - {e.Message}");
-            FailPendingSends(new InvalidOperationException(
-                $"the OFDM-FM transmitter has stopped: {e.Message}", e));
+        }
+    }
+
+    private void HandleTransmitterFault(Exception fault)
+    {
+        List<(long Tag, TaskCompletionSource<TransmittedEvent> Completion)> pending = [];
+        lock (_sendGate)
+        {
+            _transmitterFault = fault;
+            lock (_waitingLock)
+            {
+                foreach ((long tag, TaskCompletionSource<TransmittedEvent> completion) in _waiting)
+                {
+                    pending.Add((tag, completion));
+                }
+
+                _waiting.Clear();
+            }
+        }
+
+        foreach ((long tag, TaskCompletionSource<TransmittedEvent> completion) in pending)
+        {
+            CancelTag(tag);
+            completion.TrySetException(new InvalidOperationException(
+                $"the OFDM-FM transmitter has stopped: {fault.Message}", fault));
+        }
+    }
+
+    private static void WaitFinished(Task task)
+    {
+        try
+        {
+            task.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _ = e;
         }
     }
 
@@ -738,9 +819,9 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
-    private async Task WaitDeliveryAsync()
+    private async Task WaitDeliveryAsync(bool onDeliveryThread)
     {
-        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _deliveryHandlerThread))
+        if (onDeliveryThread)
         {
             return;
         }
@@ -759,9 +840,9 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
-    private async Task WaitLogAsync()
+    private async Task WaitLogAsync(bool onLogThread)
     {
-        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _logHandlerThread))
+        if (onLogThread)
         {
             return;
         }
@@ -940,6 +1021,48 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
+    private void DispatchRawFrame(byte[] frame, FrameQuality quality)
+    {
+        Action<byte[], FrameQuality>? handlers = RawFrameReceived;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Delegate subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<byte[], FrameQuality>)subscriber)(frame, quality);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                QueueLog($"ofdm-fm: raw frame handler failed - {e.Message}");
+            }
+        }
+    }
+
+    private void DispatchFrame(LinkFrame frame, FrameQuality quality)
+    {
+        Action<LinkFrame, FrameQuality>? handlers = FrameReceived;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Delegate subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<LinkFrame, FrameQuality>)subscriber)(frame, quality);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                QueueLog($"ofdm-fm: frame handler failed - {e.Message}");
+            }
+        }
+    }
+
     private async Task DeliveryLoopAsync()
     {
         try
@@ -972,25 +1095,10 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 Volatile.Write(ref _deliveryHandlerThread, Environment.CurrentManagedThreadId);
                 try
                 {
-                    try
-                    {
-                        RawFrameReceived?.Invoke(frame, quality);
-                    }
-                    catch (Exception e) when (e is not OutOfMemoryException)
-                    {
-                        QueueLog($"ofdm-fm: raw frame handler failed - {e.Message}");
-                    }
-
+                    DispatchRawFrame(frame, quality);
                     if (ours && link is not null && !_disposed)
                     {
-                        try
-                        {
-                            FrameReceived?.Invoke(link, quality);
-                        }
-                        catch (Exception e) when (e is not OutOfMemoryException)
-                        {
-                            QueueLog($"ofdm-fm: frame handler failed - {e.Message}");
-                        }
+                        DispatchFrame(link, quality);
                     }
                 }
                 finally

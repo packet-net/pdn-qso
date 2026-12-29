@@ -253,7 +253,9 @@ public sealed record QsoConfig
     /// <summary>Who this station identifies as.</summary>
     [JsonIgnore]
     public string ResolvedIdentCallsign =>
-        string.IsNullOrWhiteSpace(IdentCallsign) ? Callsign : IdentCallsign;
+        string.IsNullOrWhiteSpace(IdentCallsign)
+            ? CanonicalAddress(Callsign)
+            : CanonicalAddress(IdentCallsign);
 
     /// <summary>
     /// The audio centre the modem will actually run at: what was set, or the mode's own default,
@@ -690,6 +692,23 @@ public sealed record QsoConfig
             }
             : null;
 
+    private static string CanonicalAddress(string address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            return address;
+        }
+
+        try
+        {
+            return new LinkFrame(address, LinkFrameType.Hello, 0).Source;
+        }
+        catch (ArgumentException)
+        {
+            return address.Trim();
+        }
+    }
+
     private string? CanonicalCorrespondent()
     {
         if (string.IsNullOrWhiteSpace(Correspondent))
@@ -711,7 +730,7 @@ public sealed record QsoConfig
     /// <summary>The station options this config asks for.</summary>
     public StationOptions ToStationOptions() => new()
     {
-        Callsign = Callsign,
+        Callsign = CanonicalAddress(Callsign),
         Correspondent = CanonicalCorrespondent(),
         TxDelayMilliseconds = TxDelayMs,
         AudioCentreHz = ResolvedAudioCentreHz,

@@ -131,6 +131,35 @@ public class OfdmFmConfigTests
     }
 
     [Fact]
+    public void A_Callsign_Is_Canonicalised_For_Station_And_Ident_Use()
+    {
+        QsoConfig config = Ofdm() with { Callsign = " m0lte-03 " };
+
+        config.Validate().Should().BeEmpty();
+        config.ToStationOptions().Callsign.Should().Be("M0LTE-3");
+        config.ResolvedIdentCallsign.Should().Be("M0LTE-3");
+
+        QsoConfig zero = Ofdm() with { Callsign = "M0LTE-0" };
+        zero.ToStationOptions().Callsign.Should().Be("M0LTE");
+        zero.ResolvedIdentCallsign.Should().Be("M0LTE");
+    }
+
+    [Fact]
+    public void The_Wizard_Parses_Only_Positive_Finite_Rf_Frequencies()
+    {
+        FirstRunWizard.TryParseRfFrequency("145725000", out double hz).Should().BeTrue();
+        hz.Should().Be(145_725_000);
+        FirstRunWizard.TryParseRfFrequency(" 7.0475e6 ", out hz).Should().BeTrue();
+        hz.Should().Be(7_047_500);
+
+        foreach (string bad in new[] { "", "0", "-1", "abc", "NaN", "Infinity" })
+        {
+            FirstRunWizard.TryParseRfFrequency(bad, out hz).Should().BeFalse(bad);
+            hz.Should().Be(0);
+        }
+    }
+
+    [Fact]
     public void The_New_Settings_Round_Trip_Through_The_Config_File()
     {
         string path = Path.Combine(Path.GetTempPath(), $"pdn-qso-ofdm-{Guid.NewGuid():N}.json");

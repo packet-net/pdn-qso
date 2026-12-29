@@ -237,7 +237,7 @@ public sealed class LinkFrame
         ReadOnlySpan<char> call = dash < 0 ? trimmed : trimmed.AsSpan(0, dash);
         int ssid = 0;
         if (dash >= 0 && !int.TryParse(
-                trimmed.AsSpan(dash + 1), System.Globalization.NumberStyles.Integer,
+                trimmed.AsSpan(dash + 1), System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out ssid))
         {
             throw new ArgumentException($"'{address}' is not CALL or CALL-SSID (SSID 0-15)", parameter);

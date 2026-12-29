@@ -217,7 +217,7 @@ public sealed class PerfActivity : IActivityView
         return true;
     }
 
-    private static int MaxPayloadBytes(IStation station) =>
+    internal static int MaxPayloadBytes(IStation station) =>
         station is IStationFrameLimit limited
             ? limited.MaxFrameBytes - LinkFrame.HeaderLength - LinkFrame.InfoHeaderLength
             : PerfActivityModel.MaximumPayloadSize;

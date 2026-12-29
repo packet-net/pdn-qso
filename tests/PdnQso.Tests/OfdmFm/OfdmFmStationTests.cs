@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using M0LTE.OfdmFm;
+using M0LTE.Radio.Audio;
 using Packet.ModemHost;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems;
@@ -139,12 +140,21 @@ public class OfdmFmStationTests
         public bool Started { get; private set; }
         public bool Disposed { get; private set; }
         public bool TransmitterRan { get; private set; }
+        public bool StartThrows { get; init; }
         public Func<CancellationToken, Task>? Transmitter { get; init; }
 
         public event Action<float[]>? SamplesReceived { add { } remove { } }
         public event Action<bool>? PttChanged { add { } remove { } }
 
-        public void Start() => Started = true;
+        public void Start()
+        {
+            if (StartThrows)
+            {
+                throw new IOException("start failed");
+            }
+
+            Started = true;
+        }
 
         public Task TransmitAsync(
             ReadOnlyMemory<float> samples, CancellationToken cancellationToken = default) =>
@@ -463,5 +473,179 @@ public class OfdmFmStationTests
         Func<Task> next = () => station.SendAsync(station.Frame(LinkFrameType.Hello, 2));
         await next.Should().ThrowAsync<InvalidOperationException>().WithMessage("*transmitter has stopped*");
         modem.Cancelled.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task A_fault_fails_a_second_send_waiting_on_the_transmit_lock()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new FakeDevice { Transmitter = _ => gate.Task };
+        var modem = new FakeModem { AutoTransmit = false };
+        (OfdmFmStation station, _, _) = Make(modem: modem, device: device);
+        await using var owned = station;
+        Task first = station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "one"u8));
+        modem.Sent.Should().ContainSingle();
+        Task second = station.SendAsync(station.Frame(LinkFrameType.Chat, 2, "two"u8));
+
+        gate.SetException(new IOException("audio dead"));
+
+        await FluentActions.Awaiting(() => first).Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*transmitter has stopped*");
+        await FluentActions.Awaiting(() => second).Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*transmitter has stopped*");
+        modem.Sent.Should().ContainSingle("the second send never reached the dead modem");
+    }
+
+    [Fact]
+    public async Task Disposing_from_a_handler_after_owned_modem_dispose_yields_still_does_not_deadlock()
+    {
+        var ownedEntered = new ManualResetEventSlim();
+        var releaseOwned = new ManualResetEventSlim();
+        var owned = new BlockingDisposable(ownedEntered, releaseOwned);
+        var modem = new FakeModem();
+        var device = new FakeDevice();
+        var time = new VirtualClock();
+        var channel = new SoundModemChannel(OfdmFmStation.SampleRate, time, randomSeed: 1);
+        var station = new OfdmFmStation(
+            Options(), device, modem, channel, owned, timeProvider: time);
+        station.Start();
+        var disposing = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        station.FrameReceived += (_, _) => disposing.TrySetResult(station.DisposeAsync().AsTask());
+        modem.EmitReceived(
+            new LinkFrame("G0OLD-1", LinkFrameType.Hello, 2).Encode(),
+            LinkAddress.FromAscii("G0OLD-1"));
+
+        Task dispose = await disposing.Task;
+        await VirtualTime.WaitForAsync(() => ownedEntered.IsSet);
+        releaseOwned.Set();
+        await dispose;
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_start_failure_rolls_back_and_leaves_the_station_unusable_until_disposed()
+    {
+        var device = new FakeDevice { StartThrows = true };
+        var modem = new FakeModem();
+        var station = new OfdmFmStation(
+            Options(), device, modem,
+            new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1),
+            timeProvider: new VirtualClock());
+
+        Action start = station.Start;
+        start.Should().Throw<IOException>().WithMessage("start failed");
+        device.TransmitterRan.Should().BeTrue("the transmitter was started before the device failed");
+        start.Should().Throw<InvalidOperationException>().WithMessage("*cannot be restarted*");
+
+        await station.DisposeAsync();
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_constructor_failure_disposes_an_owned_modem_as_well_as_the_device()
+    {
+        var modem = new FakeModem { IdentityOutcome = IdentityResult.Invalid };
+        var owned = new CountingDisposable();
+        var device = new FakeDevice();
+        var channel = new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1);
+
+        Action build = () => new OfdmFmStation(
+            Options(), device, modem, channel, owned, timeProvider: new VirtualClock());
+
+        build.Should().Throw<InvalidOperationException>();
+        owned.Disposed.Should().BeTrue();
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_throwing_first_subscriber_does_not_stop_the_second_or_the_loop()
+    {
+        (OfdmFmStation station, FakeModem modem, _) = Make();
+        await using var owned = station;
+        var rawSeen = new ConcurrentQueue<byte[]>();
+        var decodedSeen = new ConcurrentQueue<string>();
+        station.RawFrameReceived += (_, _) => throw new InvalidOperationException("bad monitor");
+        station.RawFrameReceived += (frame, _) => rawSeen.Enqueue(frame);
+        station.FrameReceived += (_, _) => throw new InvalidOperationException("bad chat");
+        station.FrameReceived += (frame, _) => decodedSeen.Enqueue(frame.Source);
+
+        byte[] first = new LinkFrame("G0OLD-1", LinkFrameType.Hello, 2).Encode();
+        byte[] second = new LinkFrame("G1ABC-2", LinkFrameType.Hello, 3).Encode();
+        modem.EmitReceived(first, LinkAddress.FromAscii("G0OLD-1"));
+        modem.EmitReceived(second, LinkAddress.FromAscii("G1ABC-2"));
+        await VirtualTime.WaitForAsync(() => decodedSeen.Count == 2);
+
+        rawSeen.Should().HaveCount(2);
+        decodedSeen.Should().Contain(["G0OLD-1", "G1ABC-2"]);
+    }
+
+    [Fact]
+    public async Task A_ptt_failure_is_surfaced_through_the_station_log()
+    {
+        var logged = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var output = new DiscardOutput();
+        var ptt = new ThrowingKeyPtt();
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
+        var time = new VirtualClock();
+        var channel = new SoundModemChannel(OfdmFmStation.SampleRate, time, randomSeed: 1);
+        var station = new OfdmFmStation(
+            Options(), device, new FakeModem(), channel, timeProvider: time,
+            log: line => logged.TrySetResult(line));
+        station.Start();
+        await using var owned = station;
+
+        Task sent = channel.EnqueueTransmit(_ => [1f]);
+        string line = await logged.Task;
+        line.Should().Contain("PTT failed").And.Contain("key dead");
+        await FluentActions.Awaiting(() => sent).Should().ThrowAsync<IOException>();
+    }
+
+    private sealed class BlockingDisposable(
+        ManualResetEventSlim entered, ManualResetEventSlim release) : IDisposable
+    {
+        public void Dispose()
+        {
+            entered.Set();
+            release.Wait();
+        }
+    }
+
+    private sealed class CountingDisposable : IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class SilenceInput : IAudioInput
+    {
+        public int SampleRate => OfdmFmStation.SampleRate;
+
+        public int Read(Span<float> destination)
+        {
+            destination.Clear();
+            return destination.Length;
+        }
+    }
+
+    private sealed class DiscardOutput : IAudioOutput
+    {
+        public int SampleRate => OfdmFmStation.SampleRate;
+        public void Write(ReadOnlySpan<float> samples)
+        {
+        }
+
+        public void Drain()
+        {
+        }
+    }
+
+    private sealed class ThrowingKeyPtt : IPttControl
+    {
+        public void Key() => throw new IOException("key dead");
+        public void Unkey()
+        {
+        }
     }
 }

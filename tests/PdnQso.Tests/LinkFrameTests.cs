@@ -55,6 +55,16 @@ public class LinkFrameTests
         destination.Should().Be("QSO");
     }
 
+    [Theory]
+    [InlineData("M0LTE-+3")]
+    [InlineData("M0LTE- 3")]
+    [InlineData("M0LTE-")]
+    public void An_Ssid_With_A_Sign_Or_Space_Is_Refused(string callsign)
+    {
+        Action build = () => new LinkFrame(callsign, LinkFrameType.Hello, 0);
+        build.Should().Throw<ArgumentException>();
+    }
+
     [Fact]
     public void A_Callsign_Is_Canonicalised_When_It_Is_Built()
     {
