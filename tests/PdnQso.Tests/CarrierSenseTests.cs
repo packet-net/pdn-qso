@@ -367,8 +367,11 @@ public class CarrierSenseTests
         var clock = new VirtualClock();
         var audio = new FakeBusy(true);
         var radio = new FakeRadio();
-        radio.OnRssi = _ => ValueTask.FromException<float>(
-            new TaitCcdiException("q0450645C", new CcdiErrorMessage('0', error)));
+        bool failing = false;
+        radio.OnRssi = _ => failing
+            ? ValueTask.FromException<float>(
+                new TaitCcdiException("q0450645C", new CcdiErrorMessage('0', error)))
+            : ValueTask.FromResult(-90f);
         var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromMinutes(5) };
         await using RadioCarrier carrier = RadioCarrier.OpenForTest(
             Tait(), _ => { }, audio, _ => radio, timing, clock);
@@ -376,6 +379,7 @@ public class CarrierSenseTests
         await Settle(clock, () => radio.ProgressCalls > 0 && carrier.Problem is null);
         radio.SetBusy(false);
         await Settle(clock, () => carrier.RadioBusy == false);
+        failing = true;
         await Settle(clock,
             () => carrier.Problem?.Contains("RSSI reads failing", StringComparison.Ordinal) == true);
 

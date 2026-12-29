@@ -657,13 +657,31 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
 
                 if (now >= nextProgress)
                 {
+                    long generation;
+                    lock (_gate)
+                    {
+                        generation = _restartGeneration;
+                    }
+
                     try
                     {
                         await radio.SetProgressMessagesAsync(true, token).ConfigureAwait(false);
+                        bool stale;
                         lock (_gate)
                         {
-                            _progressError = null;
-                            _progressNoticeSent = false;
+                            stale = generation != _restartGeneration;
+                            if (!stale)
+                            {
+                                _progressError = null;
+                                _progressNoticeSent = false;
+                            }
+                        }
+
+                        if (stale)
+                        {
+                            nextProgress = _time.GetUtcNow();
+                            await Task.Yield();
+                            continue;
                         }
 
                         nextProgress = _time.GetUtcNow() + _timing.ProgressRecheck;
@@ -674,17 +692,29 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                     }
                     catch (Exception e)
                     {
-                        bool first;
+                        bool first = false;
+                        bool stale;
                         lock (_gate)
                         {
-                            _progressOn = false;
-                            _progressError = e.Message;
-                            _rssiKnown = false;
-                            _rssiError = null;
-                            _dcdFresh = false;
-                            _acceptDcd = false;
-                            first = !_progressNoticeSent;
-                            _progressNoticeSent = true;
+                            stale = generation != _restartGeneration;
+                            if (!stale)
+                            {
+                                _progressOn = false;
+                                _progressError = e.Message;
+                                _rssiKnown = false;
+                                _rssiError = null;
+                                _dcdFresh = false;
+                                _acceptDcd = false;
+                                first = !_progressNoticeSent;
+                                _progressNoticeSent = true;
+                            }
+                        }
+
+                        if (stale)
+                        {
+                            nextProgress = _time.GetUtcNow();
+                            await Task.Yield();
+                            continue;
                         }
 
                         if (first)
