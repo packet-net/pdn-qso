@@ -85,7 +85,7 @@ over a `SoundModemChannel` fixed at 48000 Hz, and this station talks to it throu
   is used from the first frame, otherwise the station sends to everyone until it hears a pdn-qso
   frame from another station and then addresses that peer unicast. Sending to everyone would
   otherwise pin every burst to the first-contact (slowest) format.
-- **Size and identity.** The station advertises the 342-byte whole-frame ceiling of one
+- **Size and identity.** The station advertises the 331-byte whole-frame ceiling of one
   first-contact burst (`IStationFrameLimit`), and `QsoConfig` cuts chat lines, file blocks and
   Perf payloads to fit it. The licence callsign is sent to `SetIdentity` without its SSID; the
   in-band identification time is kept under `~/.local/share/pdn-qso/ofdm-fm/`. The host
@@ -95,12 +95,13 @@ over a `SoundModemChannel` fixed at 48000 Hz, and this station talks to it throu
 - **Reports.** `IStation.Modem` is null, as on Tait and MHI, so the MS110D ladder is disabled.
   `IAirTimeSource` estimates Perf's air time from the last rate the modem reported, falling back
   to the first-contact rate before the first burst, because the real rate is chosen per burst.
-  Received frames carry the host's reported quality when it gives one. `Busy` is the channel's
-  carrier sense or an open receive bracket, so the file receiver's quiet wait still works.
+  Received frames carry no SNR: the host's quality figure is not on the band-tracker scale.
+  `Busy` is the host's channel-busy indication or an open receive bracket, not our own keyup, so
+  the DCD lamp and the file receiver's quiet wait still work.
 
 ## 6. The UI
 
-Terminal.Gui 2.4.x. Layout: a status bar (device, mode, centre, power, PTT and DCD lamps, last SNR, correspondent); the **Monitor pane, always on screen** (every frame heard, scrolling, with callsigns, modem, SNR, offset and quality - full height when no activity is selected, a lower pane otherwise); a main pane for the active activity (Chat, File, Perf); F-keys for switching activity and for the settings dialog. Settings (all in the dialog, persisted to `~/.config/pdn-qso/config.json`): device string, callsign, modem mode, audio centre, TX delay ms, audio in/out gain, power (watts on Flex with the read-back beside it; mixer percentage on a sound card), ident interval and callsign, ARQ timeouts and retries, fountain c/delta, frame-log path. First run, with no config: a wizard that lists ALSA cards, discovers Flex radios, or takes an UberSDR host, then the callsign, then the mode.
+Terminal.Gui 2.4.x. Layout: a status bar (device, mode, centre, power, PTT and DCD lamps, last SNR, correspondent); the **Monitor pane, always on screen** (every frame heard, scrolling, with callsigns, modem, SNR, offset and quality - full height when no activity is selected, a lower pane otherwise); a main pane for the active activity (Chat, File, Perf); F-keys for switching activity and for the settings dialog. Settings (all in the dialog, persisted to `~/.config/pdn-qso/config.json`): device string, callsign, correspondent, modem mode, audio centre, RF frequency, TX delay ms, audio in/out gain, power (watts on Flex with the read-back beside it; mixer percentage on a sound card), ident interval and callsign, ARQ timeouts and retries, fountain c/delta, frame-log path, and OFDM-FM's occupied-bandwidth cap in kHz (11 by default, 0 for no cap). First run, with no config: a wizard that lists ALSA cards, discovers Flex radios, or takes an UberSDR host, then the callsign, then the mode.
 
 ### 6a. What phase A2 added to this list
 

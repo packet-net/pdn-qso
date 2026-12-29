@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
+using M0LTE.OfdmFm;
 using Packet.ModemHost;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems;
+using Packet.SoundModem.Modems.OfdmFmStation;
 using PdnQso.Link;
 using PdnQso.Link.Audio;
 using PdnQso.Link.Devices;
@@ -31,6 +34,8 @@ public class OfdmFmStationTests
         public List<HostTag> Cancelled { get; } = [];
         public bool AutoTransmit { get; set; } = true;
         public SendResult? RefuseWith { get; set; }
+        public IdentityResult IdentityOutcome { get; set; } = IdentityResult.Accepted;
+        public double ReportedRateBps { get; set; } = 600;
         public string? Identity { get; private set; }
         public ModemCapabilities Capabilities { get; } = new()
         {
@@ -51,7 +56,7 @@ public class OfdmFmStationTests
         public event Action<TransmittedEvent>? Transmitted;
         public event Action<DroppedEvent>? Dropped;
         public event Action<LinkStateEvent>? LinkState { add { } remove { } }
-        public event Action<ChannelBusyEvent>? ChannelBusy { add { } remove { } }
+        public event Action<ChannelBusyEvent>? ChannelBusy;
         public event Action<PathReportEvent>? PathReport { add { } remove { } }
         public event Action<BurstNotDecodedEvent>? BurstNotDecoded { add { } remove { } }
         public event Action<CongestionEvent>? Congestion { add { } remove { } }
@@ -59,6 +64,11 @@ public class OfdmFmStationTests
 
         public IdentityResult SetIdentity(string callsign)
         {
+            if (IdentityOutcome != IdentityResult.Accepted)
+            {
+                return IdentityOutcome;
+            }
+
             Identity = callsign;
             return IdentityResult.Accepted;
         }
@@ -82,9 +92,9 @@ public class OfdmFmStationTests
             return SendResult.Accepted;
         }
 
-        public void Complete(SentCall call, double rateBps = 600) =>
+        public void Complete(SentCall call, double? rateBps = null) =>
             Transmitted?.Invoke(new TransmittedEvent(
-                call.Tag, call.To, 1, 9, rateBps, 0.25, 0, 0, 0));
+                call.Tag, call.To, 1, 9, rateBps ?? ReportedRateBps, 0.25, 0, 0, 0));
 
         public void Drop(HostTag tag, DropReason reason) =>
             Dropped?.Invoke(new DroppedEvent(tag, reason));
@@ -99,6 +109,9 @@ public class OfdmFmStationTests
 
         public void EmitBurstFinished(LinkAddress from) =>
             BurstFinished?.Invoke(new BurstFinishedEvent(from, true));
+
+        public void EmitChannelBusy(bool busy) =>
+            ChannelBusy?.Invoke(new ChannelBusyEvent(busy));
 
         public int Cancel(HostTag tag)
         {
@@ -126,6 +139,7 @@ public class OfdmFmStationTests
         public bool Started { get; private set; }
         public bool Disposed { get; private set; }
         public bool TransmitterRan { get; private set; }
+        public Func<CancellationToken, Task>? Transmitter { get; init; }
 
         public event Action<float[]>? SamplesReceived { add { } remove { } }
         public event Action<bool>? PttChanged { add { } remove { } }
@@ -142,23 +156,24 @@ public class OfdmFmStationTests
             SoundModemChannel channel, CancellationToken cancellationToken = default)
         {
             TransmitterRan = true;
-            return Task.CompletedTask;
+            return Transmitter?.Invoke(cancellationToken) ?? Task.CompletedTask;
         }
 
         public void Dispose() => Disposed = true;
     }
 
     private static (OfdmFmStation Station, FakeModem Modem, FakeDevice Device) Make(
-        StationOptions? options = null, bool canTransmit = true, FakeModem? modem = null)
+        StationOptions? options = null, bool canTransmit = true, FakeModem? modem = null,
+        FakeDevice? device = null)
     {
         FakeModem fake = modem ?? new FakeModem();
-        var device = new FakeDevice(canTransmit);
+        FakeDevice radio = device ?? new FakeDevice(canTransmit);
         var time = new VirtualClock();
         var channel = new SoundModemChannel(OfdmFmStation.SampleRate, time, randomSeed: 1);
         var station = new OfdmFmStation(
-            options ?? Options(), device, fake, channel, timeProvider: time);
+            options ?? Options(), radio, fake, channel, timeProvider: time);
         station.Start();
-        return (station, fake, device);
+        return (station, fake, radio);
     }
 
     [Fact]
@@ -166,10 +181,10 @@ public class OfdmFmStationTests
     {
         (OfdmFmStation station, FakeModem modem, _) = Make();
         await using var owned = station;
-        var heard = new List<(LinkFrame Frame, FrameQuality Quality)>();
-        var raw = new List<byte[]>();
-        station.FrameReceived += (frame, quality) => heard.Add((frame, quality));
-        station.RawFrameReceived += (frame, _) => raw.Add(frame);
+        var heard = new ConcurrentQueue<(LinkFrame Frame, FrameQuality Quality)>();
+        var raw = new ConcurrentQueue<byte[]>();
+        station.FrameReceived += (frame, quality) => heard.Enqueue((frame, quality));
+        station.RawFrameReceived += (frame, _) => raw.Enqueue(frame);
 
         LinkFrame first = station.Frame(LinkFrameType.Hello, 1);
         await station.SendAsync(first);
@@ -183,13 +198,15 @@ public class OfdmFmStationTests
 
         byte[] fromPeer = new LinkFrame("G0OLD-1", LinkFrameType.Hello, 2).Encode();
         modem.EmitReceived(fromPeer, LinkAddress.FromAscii("G0OLD-1"), quality: 12.5);
-        await VirtualTime.WaitForAsync(() => heard.Count == 1);
+        await VirtualTime.WaitForAsync(() => !heard.IsEmpty);
 
         raw.Should().ContainSingle().Which.Should().Equal(fromPeer);
         heard.Should().ContainSingle();
-        heard[0].Frame.Source.Should().Be("G0OLD-1");
-        heard[0].Quality.Mode.Should().Be(OfdmFmStation.ModeName);
-        heard[0].Quality.SnrDb.Should().Be(12.5);
+        heard.TryDequeue(out (LinkFrame Frame, FrameQuality Quality) firstHeard).Should().BeTrue();
+        firstHeard.Frame.Source.Should().Be("G0OLD-1");
+        firstHeard.Quality.Mode.Should().Be(OfdmFmStation.ModeName);
+        firstHeard.Quality.SnrDb.Should().BeNull(
+            "the OFDM-FM host's quality figure is not an SNR on the band-tracker scale");
 
         await station.SendAsync(station.Frame(LinkFrameType.Hello, 3));
         modem.Sent.Should().HaveCount(2);
@@ -210,15 +227,62 @@ public class OfdmFmStationTests
     }
 
     [Fact]
-    public async Task A_frame_above_the_first_contact_limit_is_refused_before_the_modem_sees_it()
+    public async Task The_advertised_ceiling_is_331_bytes_and_one_more_is_refused_before_the_modem_sees_it()
     {
+        OfdmFmStation.MaxAx25FrameBytes.Should().Be(331);
+        OfdmFmStation.MaxLinkPayloadBytes.Should().Be(313);
         (OfdmFmStation station, FakeModem modem, _) = Make();
         await using var owned = station;
 
-        Func<Task> send = () => station.SendRawAsync(new byte[OfdmFmStation.MaxAx25FrameBytes + 1]);
+        await station.SendRawAsync(new byte[331]);
+        modem.Sent.Should().ContainSingle();
 
-        await send.Should().ThrowAsync<ArgumentException>().WithMessage("*342*");
-        modem.Sent.Should().BeEmpty();
+        Func<Task> send = () => station.SendRawAsync(new byte[332]);
+        await send.Should().ThrowAsync<ArgumentException>().WithMessage("*331*");
+        modem.Sent.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void The_real_ofdm_fm_host_accepts_the_advertised_ceiling_and_refuses_one_more()
+    {
+        var channel = new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1);
+        using var host = new OfdmFmStationHost(channel, new Random(1), new OfdmFmStationHostOptions
+        {
+            RunJobsInline = true,
+            MorseIdentificationInterval = TimeSpan.Zero,
+        });
+        host.SetIdentity("M0LTE");
+        LinkAddress from = LinkAddress.FromAscii("M0LTE-7");
+        LinkAddress to = LinkAddress.FromAscii("G0OLD-1");
+
+        host.Send(
+            new byte[OfdmFmStation.MaxAx25FrameBytes], to, from, LinkProtocol.Ax25Frame,
+            new HostTag(1)).Should().Be(SendResult.Accepted);
+        host.Send(
+            new byte[OfdmFmStation.MaxAx25FrameBytes + 1], to, from, LinkProtocol.Ax25Frame,
+            new HostTag(2)).Should().Be(SendResult.TooLarge);
+    }
+
+    [Fact]
+    public async Task The_first_peer_heard_stays_the_unicast_destination_when_another_calls()
+    {
+        (OfdmFmStation station, FakeModem modem, _) = Make();
+        await using var owned = station;
+        var heard = new ConcurrentQueue<string>();
+        station.FrameReceived += (frame, _) => heard.Enqueue(frame.Source);
+
+        modem.EmitReceived(
+            new LinkFrame("G0OLD-1", LinkFrameType.Hello, 2).Encode(),
+            LinkAddress.FromAscii("G0OLD-1"));
+        modem.EmitReceived(
+            new LinkFrame("G1ABC-2", LinkFrameType.Hello, 3).Encode(),
+            LinkAddress.FromAscii("G1ABC-2"));
+        await VirtualTime.WaitForAsync(() => heard.Count == 2);
+
+        await station.SendAsync(station.Frame(LinkFrameType.Hello, 4));
+
+        modem.Sent.Should().ContainSingle();
+        modem.Sent[0].To.Should().Be(LinkAddress.FromAscii("G0OLD-1"));
     }
 
     [Fact]
@@ -294,13 +358,22 @@ public class OfdmFmStationTests
     }
 
     [Fact]
-    public async Task The_bracket_events_and_the_transmitter_lamp_reach_the_station()
+    public async Task Busy_tracks_others_and_not_our_own_transmission()
     {
         (OfdmFmStation station, FakeModem modem, FakeDevice device) = Make();
         await using var owned = station;
 
+        modem.EmitChannelBusy(true);
+        station.Busy.Should().BeTrue("the modem reports somebody else on the channel");
+        modem.EmitChannelBusy(false);
+        station.Busy.Should().BeFalse();
+
         modem.EmitReceiving(LinkAddress.FromAscii("G0OLD-1"));
         station.Busy.Should().BeTrue("a burst is being decoded");
+        device.Ptt = true;
+        station.Busy.Should().BeFalse("our own keyup is not somebody else using the channel");
+        device.Ptt = false;
+        station.Busy.Should().BeTrue();
         modem.EmitBurstFinished(LinkAddress.FromAscii("G0OLD-1"));
         station.Busy.Should().BeFalse();
 
@@ -309,15 +382,86 @@ public class OfdmFmStationTests
     }
 
     [Fact]
-    public async Task Station_properties_report_ofdm_fm_without_an_imodem_underneath()
+    public async Task Station_properties_and_air_time_use_first_contact_bit_rate_then_reported_rate()
     {
-        (OfdmFmStation station, FakeModem modem, _) = Make();
+        (OfdmFmStation station, FakeModem modem, FakeDevice device) = Make();
         await using var owned = station;
 
         station.Mode.Should().Be(OfdmFmStation.ModeName);
         station.Modem.Should().BeNull();
-        station.MaxFrameBytes.Should().Be(OfdmFmStation.MaxAx25FrameBytes);
-        station.EstimateAirTime(100).Should().BeGreaterThan(TimeSpan.FromSeconds(1));
+        station.MaxFrameBytes.Should().Be(331);
+        device.TransmitterRan.Should().BeTrue();
         modem.Identity.Should().Be("M0LTE", "the licence identity carries no SSID");
+
+        double firstContactBps = StandardFormats.Rate(StandardFormats.FirstContact) * 1000.0;
+        station.EstimateAirTime(100).TotalSeconds.Should().BeApproximately(
+            100 * 8.0 / firstContactBps + 0.14, 0.01);
+
+        modem.ReportedRateBps = 1200;
+        await station.SendAsync(station.Frame(LinkFrameType.Hello, 1));
+        station.EstimateAirTime(100).TotalSeconds.Should().BeApproximately(
+            100 * 8.0 / 1200 + 0.14, 0.01);
+    }
+
+    [Fact]
+    public async Task Disposing_faults_a_pending_send_and_disposes_the_device()
+    {
+        var modem = new FakeModem { AutoTransmit = false };
+        (OfdmFmStation station, _, FakeDevice device) = Make(modem: modem);
+        Task send = station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "waiting"u8));
+        modem.Sent.Should().ContainSingle();
+
+        await station.DisposeAsync();
+
+        await FluentActions.Awaiting(() => send).Should().ThrowAsync<ObjectDisposedException>();
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Disposing_from_inside_a_receive_handler_does_not_self_await_the_delivery_loop()
+    {
+        (OfdmFmStation station, FakeModem modem, FakeDevice device) = Make();
+        var disposed = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        station.FrameReceived += (_, _) => disposed.TrySetResult(station.DisposeAsync().AsTask());
+        modem.EmitReceived(
+            new LinkFrame("G0OLD-1", LinkFrameType.Hello, 2).Encode(),
+            LinkAddress.FromAscii("G0OLD-1"));
+
+        Task dispose = await disposed.Task;
+        await dispose;
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_constructor_failure_disposes_the_device()
+    {
+        var modem = new FakeModem { IdentityOutcome = IdentityResult.Invalid };
+        var device = new FakeDevice();
+        var channel = new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1);
+
+        Action build = () => new OfdmFmStation(Options(), device, modem, channel, timeProvider: new VirtualClock());
+
+        build.Should().Throw<InvalidOperationException>().WithMessage("*refused*");
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_transmitter_loop_fault_stops_future_sends_and_faults_a_waiting_one()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new FakeDevice { Transmitter = _ => gate.Task };
+        var modem = new FakeModem { AutoTransmit = false };
+        (OfdmFmStation station, _, _) = Make(modem: modem, device: device);
+        await using var owned = station;
+        Task send = station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "pending"u8));
+        modem.Sent.Should().ContainSingle();
+
+        gate.SetException(new IOException("audio dead"));
+        await FluentActions.Awaiting(() => send).Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*transmitter has stopped*");
+        await VirtualTime.WaitForAsync(() => !station.CanTransmit);
+        Func<Task> next = () => station.SendAsync(station.Frame(LinkFrameType.Hello, 2));
+        await next.Should().ThrowAsync<InvalidOperationException>().WithMessage("*transmitter has stopped*");
+        modem.Cancelled.Should().ContainSingle();
     }
 }

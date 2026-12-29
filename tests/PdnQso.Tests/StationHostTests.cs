@@ -2,6 +2,7 @@ using PdnQso;
 using PdnQso.Config;
 using PdnQso.Link;
 using PdnQso.Link.OfdmFm;
+using PdnQso.Tests.Time;
 
 namespace PdnQso.Tests;
 
@@ -107,7 +108,8 @@ public class StationHostTests : IDisposable
     [Fact]
     public async Task Starting_Brings_Up_An_Ofdm_Fm_Station_And_Says_What_It_Needs()
     {
-        await using var host = new StationHost(OfdmFmConfig(), stateDirectory: _directory);
+        await using var host = new StationHost(
+            OfdmFmConfig(), stateDirectory: _directory, timeProvider: new VirtualClock());
         var lines = new List<string>();
         host.Log += lines.Add;
 
@@ -126,7 +128,8 @@ public class StationHostTests : IDisposable
     public async Task A_Monitor_Only_Ofdm_Fm_Session_Refuses_To_Transmit()
     {
         await using var host = new StationHost(
-            OfdmFmConfig(), monitorOnly: true, stateDirectory: _directory);
+            OfdmFmConfig(), monitorOnly: true, stateDirectory: _directory,
+            timeProvider: new VirtualClock());
 
         await host.StartAsync();
 
@@ -135,6 +138,26 @@ public class StationHostTests : IDisposable
         Func<Task> send = async () =>
             await host.Station.SendAsync(host.Station.Frame(LinkFrameType.Hello, 1));
         await send.Should().ThrowAsync<InvalidOperationException>().WithMessage("*receive only*");
+    }
+
+    [Fact]
+    public async Task Applying_A_Catalogue_Mode_Replaces_An_Ofdm_Fm_Station()
+    {
+        QsoConfig ofdm = OfdmFmConfig();
+        QsoConfig catalogue = ofdm with { Mode = "bpsk300", AudioCentreHz = 1500 };
+        await using var host = new StationHost(
+            ofdm, stateDirectory: _directory, timeProvider: new VirtualClock());
+        var replaced = new List<IStation>();
+        host.StationChanged += replaced.Add;
+
+        await host.StartAsync();
+        IStation first = host.Station!;
+        await host.ApplyAsync(catalogue);
+
+        first.Should().BeOfType<OfdmFmStation>();
+        host.Station.Should().NotBeSameAs(first);
+        host.Station!.Mode.Should().StartWith("bpsk300");
+        replaced.Should().HaveCount(2);
     }
 
     [Fact]

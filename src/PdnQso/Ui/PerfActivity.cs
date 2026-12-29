@@ -107,6 +107,10 @@ public sealed class PerfActivity : IActivityView
         Drop();
         _station = station;
         _model.Clear();
+        if (_model.FitPayloadTo(MaxPayloadBytes(station)))
+        {
+            _payload.Text = _model.PayloadSize.ToString(CultureInfo.InvariantCulture);
+        }
 
         var stop = new CancellationTokenSource();
         _stop = stop;

@@ -37,6 +37,7 @@ public sealed class StationHost : IAsyncDisposable
 
     private readonly SemaphoreSlim _swap = new(1, 1);
     private readonly string _stateDirectory;
+    private readonly TimeProvider _time;
     private IAudioDevice? _device;
     private IStation? _station;
     private FrameLogWriter? _frameLog;
@@ -50,11 +51,18 @@ public sealed class StationHost : IAsyncDisposable
     /// <param name="monitorOnly">Lock the transmitter out for this session.</param>
     /// <param name="stateDirectory">Where persistent modem state, such as the OFDM-FM
     /// identification time, is kept; null uses the user's local application data directory.</param>
-    public StationHost(QsoConfig config, bool monitorOnly = false, string? stateDirectory = null)
+    /// <param name="timeProvider">Clock for the station and its modem; null uses the system
+    /// clock.</param>
+    public StationHost(
+        QsoConfig config,
+        bool monitorOnly = false,
+        string? stateDirectory = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         Config = config;
         MonitorOnly = monitorOnly;
+        _time = timeProvider ?? TimeProvider.System;
         _stateDirectory = stateDirectory ?? Path.Combine(
             Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData,
@@ -152,7 +160,8 @@ public sealed class StationHost : IAsyncDisposable
                     : null;
 
                 LinkStation station = LinkStation.Create(
-                    config.ToStationOptions(), opened, config.Mode, config.ToModemOptions(), _frameLog);
+                    config.ToStationOptions(), opened, config.Mode, config.ToModemOptions(), _frameLog,
+                    _time);
                 _station = station;
                 station.Start();
             }
@@ -292,10 +301,8 @@ public sealed class StationHost : IAsyncDisposable
                 config.OfdmFmBandwidthKhz == 0 ? null : config.OfdmFmBandwidthKhz,
                 _stateDirectory,
                 _frameLog,
-                // StationHost has no clock of its own; tests that need a deterministic one build
-                // the station directly.
-                timeProvider: null,
-                log: Note);
+                _time,
+                Note);
             _station = station;
             station.Start();
         }
@@ -331,8 +338,8 @@ public sealed class StationHost : IAsyncDisposable
             + (MonitorOnly ? " (monitor only, transmitter locked out)" : ""));
         Note(OfdmFmStation.Guidance);
 
-        await ApplyPowerAsync(config, cancellationToken).ConfigureAwait(false);
         StationChanged?.Invoke(_station);
+        await ApplyPowerAsync(config, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Sets the power the config asks for, if the device has a power control.</summary>

@@ -240,6 +240,20 @@ public class PerfActivityModelTests : IDisposable
     }
 
     [Fact]
+    public void A_Frame_Limited_Station_Lowers_The_Default_Payload_To_Fit()
+    {
+        var model = new PerfActivityModel();
+
+        model.FitPayloadTo(107).Should().BeTrue();
+        model.PayloadSize.Should().Be(107);
+        model.Validate(107).Should().BeEmpty();
+
+        model.PayloadSize = 64;
+        model.FitPayloadTo(107).Should().BeFalse("a payload that already fits is left alone");
+        model.PayloadSize.Should().Be(64);
+    }
+
+    [Fact]
     public void The_Parameters_Reach_The_Run_Options()
     {
         var model = new PerfActivityModel { FrameCount = 30, PayloadSize = 64, GapMilliseconds = 250 };

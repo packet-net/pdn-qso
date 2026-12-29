@@ -93,6 +93,23 @@ public sealed class PerfActivityModel
         Latest = report;
     }
 
+    /// <summary>
+    /// Lowers <see cref="PayloadSize"/> to <paramref name="maxPayloadBytes"/> when the station's
+    /// frame cannot carry the current value, clamped to the protocol minimum.
+    /// </summary>
+    /// <returns>True when the payload was changed.</returns>
+    public bool FitPayloadTo(int maxPayloadBytes)
+    {
+        int allowed = Math.Max(MinimumPayloadSize, maxPayloadBytes);
+        if (PayloadSize <= allowed)
+        {
+            return false;
+        }
+
+        PayloadSize = allowed;
+        return true;
+    }
+
     /// <summary>Everything wrong with the parameters, in lines an operator can act on.</summary>
     /// <param name="maxPayloadBytes">The largest payload the station's frame can carry, or null
     /// for the link protocol's own ceiling.</param>

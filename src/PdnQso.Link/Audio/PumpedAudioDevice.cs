@@ -42,10 +42,15 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
     private readonly Action<Exception>? _faulted;
     private readonly CancellationTokenSource _stopping = new();
     private readonly SemaphoreSlim _keyed = new(1, 1);
+    private readonly object _modeGate = new();
+    private readonly object _pttGate = new();
     private float[] _transmitScratch = [];
     private Thread? _pump;
+    private CancellationTokenSource? _channelStop;
+    private Task? _channelLoop;
+    private bool _singleTransmitting;
+    private bool _channelHosted;
     private volatile bool _ptton;
-    private int _channelHosted;
     private bool _disposed;
 
     /// <summary>Builds a device over the three seams pdn-soundmodem's own devices expose.</summary>
@@ -159,17 +164,18 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
     /// <summary>
     /// Runs a <see cref="SoundModemChannel"/>'s transmit loop over this device's output and PTT,
     /// applying the configured output gain and driving the PTT lamp from the channel's key-ups.
+    /// The loop is cancelled when this device is disposed, and disposal waits a bounded time for
+    /// it before closing the output, so a stalled device cannot hold the transmitter forever.
     /// </summary>
     /// <param name="channel">The channel whose transmitter is being driven.</param>
-    /// <param name="cancellationToken">Stops the loop; it unkeys before returning.</param>
-    /// <exception cref="InvalidOperationException">The device is receive only, or already hosts a
-    /// channel transmitter.</exception>
+    /// <param name="cancellationToken">Stops the loop; the channel unkeys as it ends.</param>
+    /// <exception cref="InvalidOperationException">The device is receive only, already routing a
+    /// single burst or a channel transmitter, or disposed.</exception>
     /// <exception cref="ArgumentException">The channel runs at a different rate from this device.</exception>
     public Task RunTransmitterAsync(
         SoundModemChannel channel, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(channel);
-        ObjectDisposedException.ThrowIf(_disposed, this);
         if (_output is not IAudioOutput output)
         {
             throw new InvalidOperationException(
@@ -183,30 +189,92 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                 nameof(channel));
         }
 
-        if (Interlocked.Exchange(ref _channelHosted, 1) != 0)
+        CancellationTokenSource linked;
+        Task loop;
+        lock (_modeGate)
         {
-            throw new InvalidOperationException($"'{Name}' is already running a channel transmitter");
-        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_channelHosted)
+            {
+                throw new InvalidOperationException($"'{Name}' is already running a channel transmitter");
+            }
 
-        var gained = new GainedAudioOutput(output, _outputGain);
-        return channel.RunTransmitterAsync(gained, new LampPtt(this), cancellationToken);
+            if (_singleTransmitting)
+            {
+                throw new InvalidOperationException($"'{Name}' is already transmitting a burst");
+            }
+
+            _channelHosted = true;
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            // Cancellation releases the PTT at once even if the loop is blocked in a device
+            // write and cannot reach its own unkey; a later EndKeyup is a harmless no-op.
+            CancellationTokenRegistration release = linked.Token.Register(ReleasePttQuietly);
+            var gained = new GainedAudioOutput(output, _outputGain);
+            try
+            {
+                loop = channel.RunTransmitterAsync(gained, new LampPtt(this), linked.Token);
+            }
+            catch
+            {
+                _channelHosted = false;
+                release.Dispose();
+                linked.Dispose();
+                throw;
+            }
+
+            _channelStop = linked;
+            _channelLoop = loop;
+            return FinishChannelAsync(loop, linked, release);
+        }
+    }
+
+    private async Task FinishChannelAsync(
+        Task loop, CancellationTokenSource linked, CancellationTokenRegistration release)
+    {
+        try
+        {
+            await loop.ConfigureAwait(false);
+        }
+        finally
+        {
+            release.Dispose();
+            lock (_modeGate)
+            {
+                if (ReferenceEquals(_channelLoop, loop))
+                {
+                    _channelHosted = false;
+                    _channelLoop = null;
+                    _channelStop = null;
+                }
+            }
+
+            linked.Dispose();
+        }
+    }
+
+    private void ReleasePttQuietly()
+    {
+        try
+        {
+            if (_ptton)
+            {
+                SetPtt(false);
+            }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            ReportFault(e);
+        }
     }
 
     /// <inheritdoc />
     public async Task TransmitAsync(
         ReadOnlyMemory<float> samples, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         if (_output is not IAudioOutput output)
         {
             throw new InvalidOperationException(
                 $"'{Name}' is a receive-only device - this station cannot transmit");
-        }
-
-        if (Volatile.Read(ref _channelHosted) != 0)
-        {
-            throw new InvalidOperationException(
-                $"'{Name}' is running a channel transmitter - it cannot also send a single burst");
         }
 
         // One keyup at a time even if two callers race here: two bursts interleaved into one
@@ -214,22 +282,49 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         await _keyed.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await Task.Run(
-                () =>
+            lock (_modeGate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_channelHosted)
                 {
-                    ReadOnlySpan<float> audio = ApplyTransmitGain(samples.Span);
-                    SetPtt(true);
-                    try
+                    throw new InvalidOperationException(
+                        $"'{Name}' is running a channel transmitter - it cannot also send a single burst");
+                }
+
+                if (_singleTransmitting)
+                {
+                    throw new InvalidOperationException($"'{Name}' is already transmitting a burst");
+                }
+
+                _singleTransmitting = true;
+            }
+
+            try
+            {
+                await Task.Run(
+                    () =>
                     {
-                        output.Write(audio);
-                        output.Drain();
-                    }
-                    finally
-                    {
-                        SetPtt(false);
-                    }
-                },
-                cancellationToken).ConfigureAwait(false);
+                        ReadOnlySpan<float> audio = ApplyTransmitGain(samples.Span);
+                        SetPtt(true);
+                        try
+                        {
+                            output.Write(audio);
+                            output.Drain();
+                        }
+                        finally
+                        {
+                            SetPtt(false);
+                        }
+                    },
+                    cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_modeGate)
+                {
+                    _singleTransmitting = false;
+                }
+            }
         }
         finally
         {
@@ -240,16 +335,23 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
+        Task? channelLoop;
+        lock (_modeGate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            channelLoop = _channelLoop;
         }
 
-        _disposed = true;
         _stopping.Cancel();
 
         // A transmitter left keyed by a crash is the one failure a station must never have, so
-        // the line is dropped before anything else is closed.
+        // the line is dropped before anything else is closed. SetPtt isolates event subscribers;
+        // a failed unkey is reported and the following closes still run.
         try
         {
             if (_ptton)
@@ -257,22 +359,65 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                 SetPtt(false);
             }
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
-            _faulted?.Invoke(e);
+            ReportFault(e);
+        }
+
+        if (channelLoop is not null)
+        {
+            try
+            {
+                if (!channelLoop.Wait(TimeSpan.FromSeconds(2)))
+                {
+                    ReportFault(new TimeoutException(
+                        $"'{Name}' channel transmitter did not stop within 2 s"));
+                }
+            }
+            catch (AggregateException e)
+            {
+                ReportFault(e.GetBaseException());
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                ReportFault(e);
+            }
         }
 
         _pump?.Join(TimeSpan.FromSeconds(2));
-        (_input as IDisposable)?.Dispose();
-        (_output as IDisposable)?.Dispose();
-        (_ptt as IDisposable)?.Dispose();
-        if (_owned is not null)
+        try
         {
-            _owned.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            (_input as IDisposable)?.Dispose();
         }
-
-        _stopping.Dispose();
-        _keyed.Dispose();
+        finally
+        {
+            try
+            {
+                (_output as IDisposable)?.Dispose();
+            }
+            finally
+            {
+                try
+                {
+                    (_ptt as IDisposable)?.Dispose();
+                }
+                finally
+                {
+                    try
+                    {
+                        if (_owned is not null)
+                        {
+                            _owned.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                        }
+                    }
+                    finally
+                    {
+                        _stopping.Dispose();
+                        _keyed.Dispose();
+                    }
+                }
+            }
+        }
     }
 
     private ReadOnlySpan<float> ApplyTransmitGain(ReadOnlySpan<float> samples)
@@ -337,7 +482,7 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
             {
                 // A station that has gone deaf and says nothing looks exactly like a quiet
                 // band, which is the worst way for this to fail.
-                _faulted?.Invoke(e);
+                ReportFault(e);
             }
         }
     }
@@ -384,21 +529,56 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
 
     private void SetPtt(bool value)
     {
-        if (_ptton == value)
+        lock (_pttGate)
         {
-            return;
-        }
+            if (_ptton == value)
+            {
+                return;
+            }
 
-        if (value)
-        {
-            _ptt?.Key();
-        }
-        else
-        {
-            _ptt?.Unkey();
-        }
+            if (value)
+            {
+                _ptt?.Key();
+                _ptton = true;
+            }
+            else
+            {
+                // Leave _ptton true if the hardware unkey throws, so Dispose tries it again.
+                _ptt?.Unkey();
+                _ptton = false;
+            }
 
-        _ptton = value;
-        PttChanged?.Invoke(value);
+            Action<bool>? handlers = PttChanged;
+            if (handlers is null)
+            {
+                return;
+            }
+
+            // A status-lamp subscriber must never keep the PTT path from unkeying or tear the
+            // capture pump down; report its failure and continue with the other subscribers.
+            foreach (Delegate subscriber in handlers.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<bool>)subscriber)(value);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    ReportFault(e);
+                }
+            }
+        }
+    }
+
+    private void ReportFault(Exception failure)
+    {
+        try
+        {
+            _faulted?.Invoke(failure);
+        }
+        catch (Exception)
+        {
+            // A fault reporter that throws must not escape a PTT or capture path.
+        }
     }
 }

@@ -15,8 +15,8 @@ namespace PdnQso.Config;
 
 /// <summary>
 /// Everything the settings dialog holds, as it is written to
-/// <c>~/.config/pdn-qso/config.json</c>: design.md section 6's list, plus the two things that
-/// list needed and did not have (an RF frequency, and which PTT line a sound card keys with).
+/// <c>~/.config/pdn-qso/config.json</c>: design.md section 6's list plus the RF frequency, the
+/// PTT line a sound card keys with, the correspondent and OFDM-FM's bandwidth cap.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -431,12 +431,12 @@ public sealed record QsoConfig
 
             if (OfdmFmBandwidthKhz < 0
                 || (OfdmFmBandwidthKhz > 0
-                    && OfdmFmBandwidthKhz < OfdmFmStation.MinimumOccupiedBandwidthKhz))
+                    && OfdmFmBandwidthKhz < OfdmFmStation.MinimumWholeBandwidthKhz))
             {
                 problems.Add(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"OFDM-FM bandwidth: {OfdmFmStation.MinimumOccupiedBandwidthKhz:0.0} kHz is the narrowest the modem can send, and 0 leaves it uncapped."));
+                        $"OFDM-FM bandwidth: {OfdmFmStation.MinimumWholeBandwidthKhz} kHz is the narrowest whole-kHz cap the modem can send, and 0 leaves it uncapped."));
             }
         }
         else if (!ModemCatalog.IsKnown(Mode))
@@ -613,9 +613,7 @@ public sealed record QsoConfig
             AckTimeoutBase = TimeSpan.FromMilliseconds(Math.Max(1, AckTimeoutMs)),
             MaxRetries = MaxRetries,
             StepWaveform = StepWaveform,
-            Correspondent = string.IsNullOrWhiteSpace(Correspondent)
-                ? null
-                : Correspondent.Trim().ToUpperInvariant(),
+            Correspondent = CanonicalCorrespondent(),
         };
 
         if (IsTaitMode)
@@ -692,13 +690,29 @@ public sealed record QsoConfig
             }
             : null;
 
+    private string? CanonicalCorrespondent()
+    {
+        if (string.IsNullOrWhiteSpace(Correspondent))
+        {
+            return null;
+        }
+
+        try
+        {
+            return new LinkFrame(
+                "QSO", LinkFrameType.Hello, 0, destination: Correspondent).Destination;
+        }
+        catch (ArgumentException)
+        {
+            return Correspondent.Trim().ToUpperInvariant();
+        }
+    }
+
     /// <summary>The station options this config asks for.</summary>
     public StationOptions ToStationOptions() => new()
     {
         Callsign = Callsign,
-        Correspondent = string.IsNullOrWhiteSpace(Correspondent)
-            ? null
-            : Correspondent.Trim().ToUpperInvariant(),
+        Correspondent = CanonicalCorrespondent(),
         TxDelayMilliseconds = TxDelayMs,
         AudioCentreHz = ResolvedAudioCentreHz,
         RfHz = RfFrequencyHz,

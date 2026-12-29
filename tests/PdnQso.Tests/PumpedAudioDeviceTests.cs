@@ -83,7 +83,7 @@ public class PumpedAudioDeviceTests
     }
 
     [Fact]
-    public void A_second_channel_loop_on_one_device_is_refused()
+    public async Task A_second_channel_loop_on_one_device_is_refused()
     {
         using var device = new PumpedAudioDevice(
             "test", new SilenceInput(), new CaptureOutput(), new RecordingPtt(),
@@ -95,7 +95,115 @@ public class PumpedAudioDeviceTests
         Action second = () => device.RunTransmitterAsync(channel, stop.Token);
 
         second.Should().Throw<InvalidOperationException>().WithMessage("*already running*");
-        stop.Cancel();
-        _ = first;
+        await stop.CancelAsync();
+        await FluentActions.Awaiting(() => first).Should().ThrowAsync<OperationCanceledException>();
+        device.Ptt.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_receive_only_device_refuses_the_channel_transmitter()
+    {
+        using var device = new PumpedAudioDevice(
+            "rx", new SilenceInput(), output: null, ptt: null, NoPowerControl.Instance,
+            blockSamples: 4);
+        var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
+
+        Action run = () => device.RunTransmitterAsync(channel);
+
+        run.Should().Throw<InvalidOperationException>().WithMessage("*receive-only*");
+    }
+
+    [Fact]
+    public void A_channel_at_another_rate_is_refused()
+    {
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), new CaptureOutput(), new RecordingPtt(),
+            NoPowerControl.Instance, blockSamples: 4);
+        var channel = new SoundModemChannel(12_000, new VirtualClock(), randomSeed: 1);
+
+        Action run = () => device.RunTransmitterAsync(channel);
+
+        run.Should().Throw<ArgumentException>().WithMessage("*12000*");
+    }
+
+    [Fact]
+    public async Task A_throwing_ptt_lamp_subscriber_does_not_keep_the_transmitter_keyed()
+    {
+        var output = new CaptureOutput();
+        var ptt = new RecordingPtt();
+        var faults = new List<Exception>();
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance,
+            blockSamples: 4, outputGain: 0.5f, faulted: faults.Add);
+        device.PttChanged += _ => throw new InvalidOperationException("lamp exploded");
+        var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
+        channel.Csma.TxDelayMilliseconds = 0;
+        channel.Csma.TxTailMilliseconds = 0;
+        channel.Csma.Persistence = 255;
+
+        var unkeyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        device.PttChanged += keyed =>
+        {
+            if (!keyed)
+            {
+                unkeyed.TrySetResult();
+            }
+        };
+        using var stop = new CancellationTokenSource();
+        Task loop = device.RunTransmitterAsync(channel, stop.Token);
+        await channel.EnqueueTransmit(_ => [1f, 2f, 3f, 4f]);
+        await unkeyed.Task;
+
+        ptt.Calls.Should().Equal(["key", "unkey"]);
+        output.Samples.Should().Equal(0.5f, 1f, 1.5f, 2f);
+        device.Ptt.Should().BeFalse();
+        faults.Should().NotBeEmpty();
+
+        await stop.CancelAsync();
+        await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task A_failing_ptt_key_is_reported_by_the_channel_and_the_loop_survives()
+    {
+        var output = new CaptureOutput();
+        var ptt = new ThrowingPtt();
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
+        var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
+        var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        channel.PttFailed += failure => failed.TrySetResult(failure);
+        using var stop = new CancellationTokenSource();
+        Task loop = device.RunTransmitterAsync(channel, stop.Token);
+
+        Task sent = channel.EnqueueTransmit(_ => [1f]);
+        (await failed.Task).Should().BeOfType<IOException>().Which.Message.Should().Be("ptt dead");
+        await FluentActions.Awaiting(() => sent).Should().ThrowAsync<IOException>();
+        output.Samples.Should().BeEmpty();
+
+        await stop.CancelAsync();
+        await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public void A_disposed_device_refuses_the_channel_loop()
+    {
+        var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), new CaptureOutput(), new RecordingPtt(),
+            NoPowerControl.Instance, blockSamples: 4);
+        device.Dispose();
+        var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
+
+        Action run = () => device.RunTransmitterAsync(channel);
+
+        run.Should().Throw<ObjectDisposedException>();
+    }
+
+    private sealed class ThrowingPtt : IPttControl
+    {
+        public void Key() => throw new IOException("ptt dead");
+        public void Unkey()
+        {
+        }
     }
 }

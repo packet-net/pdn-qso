@@ -56,6 +56,15 @@ public class LinkFrameTests
     }
 
     [Fact]
+    public void A_Callsign_Is_Canonicalised_When_It_Is_Built()
+    {
+        new LinkFrame("m0lte-0", LinkFrameType.Hello, 0).Source.Should().Be("M0LTE");
+        new LinkFrame("M0LTE-03", LinkFrameType.Hello, 0).Source.Should().Be("M0LTE-3");
+        new LinkFrame("M0LTE", LinkFrameType.Hello, 0, destination: "g0old-00").Destination
+            .Should().Be("G0OLD");
+    }
+
+    [Fact]
     public void An_Ssid_Of_Zero_Is_Spelled_Without_The_Suffix()
     {
         LinkFrame frame = LinkFrame.Decode(new LinkFrame("M0LTE-0", LinkFrameType.Hello, 1).Encode());

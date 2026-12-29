@@ -49,7 +49,13 @@ public class QsoConfigTests : IDisposable
     public void A_Saved_Config_Comes_Back_Exactly()
     {
         string path = Path_("config.json");
-        QsoConfig written = Good() with { FrameLogPath = "/tmp/frames.db", IdentCallsign = "M0LTE" };
+        QsoConfig written = Good() with
+        {
+            FrameLogPath = "/tmp/frames.db",
+            IdentCallsign = "M0LTE",
+            Correspondent = "G0OLD-3",
+            OfdmFmBandwidthKhz = 16,
+        };
 
         written.Save(path);
         QsoConfig? read = QsoConfig.Load(path);
@@ -324,6 +330,8 @@ public class QsoConfigTests : IDisposable
         read.DownloadDirectory.Should().BeNull();
         read.ResolvedDownloadDirectory.Should().Be(QsoConfig.DefaultDownloadDirectory);
         read.PerfCsvPath.Should().BeNull();
+        read.OfdmFmBandwidthKhz.Should().Be(11);
+        read.Correspondent.Should().BeNull();
     }
 
     private static QsoConfig MhiDevice(string mode = "qpsk600") => new()

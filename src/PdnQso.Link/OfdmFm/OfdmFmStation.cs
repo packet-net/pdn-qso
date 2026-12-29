@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using M0LTE.OfdmFm;
 using Packet.ModemHost;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems;
@@ -29,9 +30,10 @@ namespace PdnQso.Link.OfdmFm;
 /// </para>
 /// <para>
 /// <b>Size.</b> The modem never splits a datagram, and at the first-contact format a datagram of
-/// up to <see cref="MaxAx25FrameBytes"/> bytes always fits. That is the frame ceiling this
-/// station advertises, so chat lines, file blocks and Perf payloads can be capped before a send
-/// the modem would refuse.
+/// up to <see cref="MaxAx25FrameBytes"/> bytes always fits: the limit is the worst case, a
+/// datagram to an unlocated unicast address that has to carry the address key in its header.
+/// The station advertises that floor so chat lines, file blocks and Perf payloads can be capped
+/// before a send the modem would refuse.
 /// </para>
 /// </remarks>
 public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
@@ -43,17 +45,24 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     public const int SampleRate = 48_000;
 
     /// <summary>
-    /// The largest whole AX.25 frame that always fits one first-contact burst. The modem can
-    /// carry more at faster formats, but this is the floor that needs no link-state query.
+    /// The largest whole AX.25 frame that always fits one first-contact burst, including a
+    /// unicast datagram to an address the modem has not located yet (the worst case, because
+    /// that burst carries the destination key). The modem can carry more at faster formats or to
+    /// everyone, but this floor needs no link-state query.
     /// </summary>
-    public const int MaxAx25FrameBytes = 342;
+    public static int MaxAx25FrameBytes { get; } =
+        PayloadCodec.Capacity(StandardFormats.FirstContact, StandardFormats.MaxSymbols)
+        - 2 - PayloadCodec.AddressBlockSize(1, forKey: true);
 
     /// <summary>The largest link-protocol payload that fits <see cref="MaxAx25FrameBytes"/>.</summary>
-    public const int MaxLinkPayloadBytes =
+    public static int MaxLinkPayloadBytes =>
         MaxAx25FrameBytes - LinkFrame.HeaderLength - LinkFrame.InfoHeaderLength;
 
     /// <summary>The default occupied-bandwidth cap in kHz: 11 kHz suits a 12.5 kHz FM channel.</summary>
     public const double DefaultOccupiedBandwidthKhz = 11;
+
+    /// <summary>The smallest whole kHz cap the modem accepts, for an integer setting.</summary>
+    public static int MinimumWholeBandwidthKhz => (int)Math.Ceiling(MinimumOccupiedBandwidthKhz);
 
     /// <summary>What the operator is told when an OFDM-FM station starts.</summary>
     public const string Guidance =
@@ -65,6 +74,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     public static double MinimumOccupiedBandwidthKhz => M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz;
 
     private const int ReceiveQueueLimit = 1024;
+    private const int LogQueueLimit = 256;
 
     private StationOptions _options = null!;
     private IAudioDevice _device = null!;
@@ -72,8 +82,10 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private SoundModemChannel _channel = null!;
     private IDisposable? _ownedModem;
     private FrameLogWriter? _frameLog;
+    private TimeProvider _time = TimeProvider.System;
     private Action<string>? _log;
     private readonly SemaphoreSlim _transmit = new(1, 1);
+    private readonly object _sendGate = new();
     private readonly object _waitingLock = new();
     private readonly Dictionary<long, TaskCompletionSource<TransmittedEvent>> _waiting = [];
     private readonly Channel<(byte[] Frame, FrameQuality Quality)> _received =
@@ -83,22 +95,39 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 SingleReader = true,
                 FullMode = BoundedChannelFullMode.Wait,
             });
+    private readonly Channel<string> _logs =
+        System.Threading.Channels.Channel.CreateBounded<string>(
+            new BoundedChannelOptions(LogQueueLimit)
+            {
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.DropOldest,
+            });
     private readonly CancellationTokenSource _transmitterStop = new();
     private LinkAddress _ownAddress;
     private string? _configuredPeer;
+    private string? _learnedPeer;
     private long _nextTag;
-    private long _lastRateBitsPerSecond = (long)M0LTE.OfdmFm.StandardFormats.Rate(M0LTE.OfdmFm.StandardFormats.FirstContact);
+    private double _lastRateBitsPerSecond =
+        StandardFormats.Rate(StandardFormats.FirstContact) * 1000.0;
     private int _brackets;
+    private int _modemBusy;
     private int _receiveDroppedNoticed;
-    private volatile string? _learnedPeer;
+    private int _sendsInFlight;
+    private int _deliveryHandlerThread;
+    private int _logHandlerThread;
+    private TaskCompletionSource? _sendsDrained;
+    private volatile Exception? _transmitterFault;
     private Task _delivery = Task.CompletedTask;
     private Task _transmitter = Task.CompletedTask;
+    private Task _logPump = Task.CompletedTask;
+    private bool _deviceCanTransmit;
     private bool _started;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>Builds a station over a device and the real pdn-soundmodem OFDM-FM host.</summary>
     /// <param name="options">Callsign, optional configured correspondent and frame-log metadata.</param>
-    /// <param name="device">The radio audio and PTT. The station owns it and disposes it.</param>
+    /// <param name="device">The radio audio and PTT. The station owns it and disposes it, even if
+    /// construction fails.</param>
     /// <param name="occupiedBandwidthKhz">The ITU occupied-bandwidth cap in kHz, or null for no
     /// cap.</param>
     /// <param name="stateDirectory">Where the identification note is kept, or null for none.</param>
@@ -116,23 +145,23 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(device);
-        options = Normalise(options);
-        ValidateDevice(device);
-        ValidateOccupiedBandwidth(occupiedBandwidthKhz);
-
-        TimeProvider time = timeProvider ?? TimeProvider.System;
-        string identity = BaseCallsign(options.Callsign);
-        var channel = new SoundModemChannel(SampleRate, time, audioFallback: true);
         OfdmFmStationHost? host = null;
         try
         {
+            options = Normalise(options);
+            ValidateDevice(device);
+            ValidateOccupiedBandwidth(occupiedBandwidthKhz);
+
+            TimeProvider time = timeProvider ?? TimeProvider.System;
+            string identity = BaseCallsign(options.Callsign);
+            var channel = new SoundModemChannel(SampleRate, time, audioFallback: true);
+
             IdentificationNote? note = null;
             if (!string.IsNullOrWhiteSpace(stateDirectory))
             {
                 string path = Path.Combine(
                     stateDirectory, "ofdm-fm", IdentificationNote.FileName(identity, device.Name));
-                note = new IdentificationNote(
-                    path, time, line => log?.Invoke("ofdm-fm: " + line));
+                note = new IdentificationNote(path, time, line => QueueLog("ofdm-fm: " + line));
             }
 
             host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
@@ -143,7 +172,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 LastIdentification = note?.Read(),
                 OccupiedBandwidthKhz = occupiedBandwidthKhz,
             });
-            host.Notice += line => log?.Invoke("ofdm-fm: " + line);
+            host.Notice += line => QueueLog("ofdm-fm: " + line);
             if (note is not null)
             {
                 IdentificationNote identNote = note;
@@ -158,11 +187,19 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             }
 
             Initialise(
-                options, device, host, channel, host, host.AddOwnAddress, frameLog, log);
+                options, device, host, channel, host, host.AddOwnAddress, frameLog, time, log);
         }
         catch
         {
-            host?.Dispose();
+            try
+            {
+                host?.Dispose();
+            }
+            finally
+            {
+                device.Dispose();
+            }
+
             throw;
         }
     }
@@ -185,24 +222,41 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(modem);
         ArgumentNullException.ThrowIfNull(channel);
-        options = Normalise(options);
-        ValidateDevice(device);
-        if (channel.SampleRate != SampleRate)
+        try
         {
-            throw new ArgumentException(
-                $"ofdm-fm runs at {SampleRate} Hz and the channel at {channel.SampleRate} Hz",
-                nameof(channel));
-        }
+            options = Normalise(options);
+            ValidateDevice(device);
+            if (channel.SampleRate != SampleRate)
+            {
+                throw new ArgumentException(
+                    $"ofdm-fm runs at {SampleRate} Hz and the channel at {channel.SampleRate} Hz",
+                    nameof(channel));
+            }
 
-        IdentityResult identityResult = modem.SetIdentity(BaseCallsign(options.Callsign));
-        if (identityResult != IdentityResult.Accepted)
+            IdentityResult identityResult = modem.SetIdentity(BaseCallsign(options.Callsign));
+            if (identityResult != IdentityResult.Accepted)
+            {
+                throw new InvalidOperationException(
+                    $"the modem refused the callsign \"{BaseCallsign(options.Callsign)}\"");
+            }
+
+            Initialise(
+                options, device, modem, channel, ownedModem, addOwnAddress: null, frameLog,
+                timeProvider ?? TimeProvider.System, log);
+        }
+        catch
         {
-            throw new InvalidOperationException(
-                $"the modem refused the callsign \"{BaseCallsign(options.Callsign)}\"");
-        }
+            try
+            {
+                ownedModem?.Dispose();
+            }
+            finally
+            {
+                device.Dispose();
+            }
 
-        Initialise(
-            options, device, modem, channel, ownedModem, addOwnAddress: null, frameLog, log);
+            throw;
+        }
     }
 
     /// <summary>Whether <paramref name="mode"/> names the adaptive OFDM-FM station.</summary>
@@ -219,10 +273,11 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     public string DeviceName => _device.Name;
 
     /// <inheritdoc />
-    public bool CanTransmit { get; private set; }
+    public bool CanTransmit => _deviceCanTransmit && _transmitterFault is null;
 
     /// <inheritdoc />
-    public bool Busy => _channel.ChannelBusy || Volatile.Read(ref _brackets) > 0;
+    public bool Busy =>
+        !_device.Ptt && (Volatile.Read(ref _modemBusy) != 0 || Volatile.Read(ref _brackets) > 0);
 
     /// <inheritdoc />
     public bool Transmitting => _device.Ptt;
@@ -254,15 +309,31 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             return;
         }
 
-        _started = true;
         _device.SamplesReceived += OnSamples;
         _delivery = DeliveryLoopAsync();
-        if (CanTransmit && _device is IChannelAudioDevice channelDevice)
+        try
         {
-            _transmitter = RunTransmitterLoopAsync(channelDevice);
-        }
+            if (_deviceCanTransmit)
+            {
+                if (_device is not IChannelAudioDevice channelDevice)
+                {
+                    throw new InvalidOperationException(
+                        $"device '{_device.Name}' cannot host the OFDM-FM transmitter loop");
+                }
 
-        _device.Start();
+                _transmitter = RunTransmitterLoopAsync(channelDevice);
+            }
+
+            _device.Start();
+            _started = true;
+        }
+        catch
+        {
+            _device.SamplesReceived -= OnSamples;
+            _transmitterStop.Cancel();
+            _received.Writer.TryComplete();
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -281,10 +352,16 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         ReadOnlyMemory<byte> ax25Frame, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!CanTransmit)
+        if (!_deviceCanTransmit)
         {
             throw new InvalidOperationException(
                 $"'{DeviceName}' is locked to receive only - this station cannot transmit");
+        }
+
+        if (_transmitterFault is { } fault)
+        {
+            throw new InvalidOperationException(
+                $"the OFDM-FM transmitter has stopped: {fault.Message}", fault);
         }
 
         if (ax25Frame.Length == 0)
@@ -299,80 +376,119 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 nameof(ax25Frame));
         }
 
-        byte[]? transmitted = null;
-        await _transmit.WaitAsync(cancellationToken).ConfigureAwait(false);
+        lock (_sendGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _sendsInFlight++;
+        }
+
         try
         {
-            long tagValue = Interlocked.Increment(ref _nextTag);
-            if (tagValue == 0)
-            {
-                tagValue = Interlocked.Increment(ref _nextTag);
-            }
-
-            var tag = new HostTag(tagValue);
-            var completion = new TaskCompletionSource<TransmittedEvent>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_waitingLock)
-            {
-                _waiting[tagValue] = completion;
-            }
-
-            string? peer = _configuredPeer ?? _learnedPeer;
-            LinkAddress to = peer is null ? LinkAddress.Everyone : LinkAddress.FromAscii(peer);
-            SendResult result;
+            byte[]? transmitted = null;
+            await _transmit.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                result = _modem.Send(
-                    ax25Frame, to, _ownAddress, LinkProtocol.Ax25Frame, tag,
-                    reportWanted: false, priority: SendPriority.Ordinary);
-            }
-            catch
-            {
-                RemoveWaiting(tagValue);
-                throw;
-            }
-
-            if (result != SendResult.Accepted)
-            {
-                RemoveWaiting(tagValue);
-                throw result switch
+                long tagValue;
+                TaskCompletionSource<TransmittedEvent> completion;
+                lock (_sendGate)
                 {
-                    SendResult.TooLarge => new ArgumentException(
-                        $"the frame is {ax25Frame.Length} bytes and {Mode} carries at most {MaxAx25FrameBytes}",
-                        nameof(ax25Frame)),
-                    SendResult.QueueFull => new InvalidOperationException("the modem transmit queue is full"),
-                    SendResult.NoIdentity => new InvalidOperationException("the modem has no identity set"),
-                    _ => new InvalidOperationException($"the modem refused the frame: {result}"),
-                };
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    tagValue = Interlocked.Increment(ref _nextTag);
+                    if (tagValue == 0)
+                    {
+                        tagValue = Interlocked.Increment(ref _nextTag);
+                    }
+
+                    completion = new TaskCompletionSource<TransmittedEvent>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    lock (_waitingLock)
+                    {
+                        _waiting[tagValue] = completion;
+                    }
+                }
+
+                var tag = new HostTag(tagValue);
+                string? peer = _configuredPeer ?? Volatile.Read(ref _learnedPeer);
+                LinkAddress to = peer is null ? LinkAddress.Everyone : LinkAddress.FromAscii(peer);
+                SendResult result;
+                try
+                {
+                    result = _modem.Send(
+                        ax25Frame, to, _ownAddress, LinkProtocol.Ax25Frame, tag,
+                        reportWanted: false, priority: SendPriority.Ordinary);
+                }
+                catch
+                {
+                    RemoveWaiting(tagValue);
+                    throw;
+                }
+
+                if (result != SendResult.Accepted)
+                {
+                    RemoveWaiting(tagValue);
+                    throw result switch
+                    {
+                        SendResult.TooLarge => new ArgumentException(
+                            $"the frame is {ax25Frame.Length} bytes and {Mode} carries at most {MaxAx25FrameBytes}",
+                            nameof(ax25Frame)),
+                        SendResult.QueueFull => new InvalidOperationException("the modem transmit queue is full"),
+                        SendResult.NoIdentity => new InvalidOperationException("the modem has no identity set"),
+                        _ => new InvalidOperationException($"the modem refused the frame: {result}"),
+                    };
+                }
+
+                try
+                {
+                    await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (RemoveWaiting(tagValue))
+                    {
+                        CancelTag(tagValue);
+                    }
+
+                    throw;
+                }
+                catch
+                {
+                    if (RemoveWaiting(tagValue))
+                    {
+                        CancelTag(tagValue);
+                    }
+
+                    throw;
+                }
+
+                byte[] sent = ax25Frame.ToArray();
+                _frameLog?.RecordTransmitted(_options.SubChannel, sent, Mode, null, _options.RfHz);
+                transmitted = sent;
+            }
+            finally
+            {
+                _transmit.Release();
             }
 
-            try
+            if (transmitted is not null)
             {
-                await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                _ = LinkFrame.TryDecode(transmitted, out LinkFrame? link);
+                FrameTransmitted?.Invoke(link, transmitted);
             }
-            catch (OperationCanceledException)
-            {
-                RemoveWaiting(tagValue);
-                _modem.Cancel(tag);
-                throw;
-            }
-            catch
-            {
-                RemoveWaiting(tagValue);
-                throw;
-            }
-
-            byte[] sent = ax25Frame.ToArray();
-            _frameLog?.RecordTransmitted(_options.SubChannel, sent, Mode, null, _options.RfHz);
-            transmitted = sent;
         }
         finally
         {
-            _transmit.Release();
-        }
+            TaskCompletionSource? drained = null;
+            lock (_sendGate)
+            {
+                if (--_sendsInFlight == 0)
+                {
+                    drained = _sendsDrained;
+                    _sendsDrained = null;
+                }
+            }
 
-        _ = LinkFrame.TryDecode(transmitted, out LinkFrame? link);
-        FrameTransmitted?.Invoke(link, transmitted);
+            drained?.TrySetResult();
+        }
     }
 
     /// <inheritdoc />
@@ -391,7 +507,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
 
         if (!(rate > 0))
         {
-            rate = M0LTE.OfdmFm.StandardFormats.Rate(M0LTE.OfdmFm.StandardFormats.FirstContact);
+            rate = StandardFormats.Rate(StandardFormats.FirstContact) * 1000.0;
         }
 
         double seconds = ax25FrameBytes * 8.0 / rate + 0.14;
@@ -401,34 +517,44 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        lock (_sendGate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
         }
 
-        _disposed = true;
-        if (_started)
-        {
-            _device.SamplesReceived -= OnSamples;
-        }
-
-        _modem.Received -= OnModemReceived;
-        _modem.Transmitted -= OnModemTransmitted;
-        _modem.Dropped -= OnModemDropped;
-        _modem.Receiving -= OnModemReceiving;
-        _modem.BurstFinished -= OnModemBurstFinished;
-
+        _device.SamplesReceived -= OnSamples;
         await _transmitterStop.CancelAsync().ConfigureAwait(false);
-        try
+        await StopTransmitterAsync().ConfigureAwait(false);
+
+        FailPendingSends(new ObjectDisposedException(nameof(OfdmFmStation)));
+        Task drained;
+        lock (_sendGate)
         {
-            await _transmitter.ConfigureAwait(false);
+            drained = _sendsInFlight == 0
+                ? Task.CompletedTask
+                : (_sendsDrained ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
-        catch (OperationCanceledException)
+
+        if (!drained.IsCompleted)
         {
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            _log?.Invoke($"ofdm-fm: transmitter stopped - {e.Message}");
+            try
+            {
+                await drained.WaitAsync(TimeSpan.FromSeconds(2), _time).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                QueueLog("ofdm-fm: a send did not finish within 2 s while stopping");
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                QueueLog($"ofdm-fm: waiting for sends failed - {e.Message}");
+            }
         }
 
         try
@@ -441,29 +567,24 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {
-                    _log?.Invoke($"ofdm-fm: modem dispose failed - {e.Message}");
+                    QueueLog($"ofdm-fm: modem dispose failed - {e.Message}");
                 }
             }
+
+            FailPendingSends(new ObjectDisposedException(nameof(OfdmFmStation)));
+            _modem.Received -= OnModemReceived;
+            _modem.Transmitted -= OnModemTransmitted;
+            _modem.Dropped -= OnModemDropped;
+            _modem.Receiving -= OnModemReceiving;
+            _modem.BurstFinished -= OnModemBurstFinished;
+            _modem.ChannelBusy -= OnModemChannelBusy;
+            _channel.PttFailed -= OnPttFailed;
+            _channel.TransmitRejected -= OnTransmitRejected;
 
             _received.Writer.TryComplete();
-            try
-            {
-                await _delivery.ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                _log?.Invoke($"ofdm-fm: receive delivery stopped - {e.Message}");
-            }
-
-            lock (_waitingLock)
-            {
-                foreach (TaskCompletionSource<TransmittedEvent> pending in _waiting.Values)
-                {
-                    pending.TrySetException(new ObjectDisposedException(nameof(OfdmFmStation)));
-                }
-
-                _waiting.Clear();
-            }
+            await WaitDeliveryAsync().ConfigureAwait(false);
+            _logs.Writer.TryComplete();
+            await WaitLogAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -489,6 +610,17 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
+    /// <summary>Throws when an OFDM-FM occupied-bandwidth cap is not one the modem accepts.</summary>
+    public static void ValidateOccupiedBandwidth(double? khz)
+    {
+        if (khz is { } cap && (!double.IsFinite(cap) || cap < MinimumOccupiedBandwidthKhz))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(khz),
+                $"OFDM-FM occupied bandwidth must be at least {MinimumOccupiedBandwidthKhz:0.0} kHz");
+        }
+    }
+
     private void Initialise(
         StationOptions options,
         IAudioDevice device,
@@ -497,6 +629,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         IDisposable? ownedModem,
         Action<LinkAddress>? addOwnAddress,
         FrameLogWriter? frameLog,
+        TimeProvider time,
         Action<string>? log)
     {
         _options = options;
@@ -505,12 +638,13 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         _channel = channel;
         _ownedModem = ownedModem;
         _frameLog = frameLog;
+        _time = time;
         _log = log;
         Callsign = options.Callsign;
-        CanTransmit = device.CanTransmit;
+        _deviceCanTransmit = device.CanTransmit;
         _ownAddress = LinkAddress.FromAscii(Callsign);
         _configuredPeer = options.Correspondent;
-        if (!CanTransmit)
+        if (!_deviceCanTransmit)
         {
             _channel.ReceiveOnlyReason = $"'{device.Name}' is receive only";
         }
@@ -521,6 +655,10 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         _modem.Dropped += OnModemDropped;
         _modem.Receiving += OnModemReceiving;
         _modem.BurstFinished += OnModemBurstFinished;
+        _modem.ChannelBusy += OnModemChannelBusy;
+        _channel.PttFailed += OnPttFailed;
+        _channel.TransmitRejected += OnTransmitRejected;
+        _logPump = LogLoopAsync();
     }
 
     private static StationOptions Normalise(StationOptions options)
@@ -556,17 +694,6 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
-    /// <summary>Throws when an OFDM-FM occupied-bandwidth cap is not one the modem accepts.</summary>
-    public static void ValidateOccupiedBandwidth(double? khz)
-    {
-        if (khz is { } cap && (!double.IsFinite(cap) || cap < MinimumOccupiedBandwidthKhz))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(khz),
-                $"OFDM-FM occupied bandwidth must be at least {MinimumOccupiedBandwidthKhz:0.0} kHz");
-        }
-    }
-
     private static string BaseCallsign(string callsign)
     {
         int dash = callsign.IndexOf('-', StringComparison.Ordinal);
@@ -585,7 +712,71 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            _log?.Invoke($"ofdm-fm: transmitter stopped - {e.Message}");
+            _transmitterFault = e;
+            QueueLog($"ofdm-fm: transmitter stopped - {e.Message}");
+            FailPendingSends(new InvalidOperationException(
+                $"the OFDM-FM transmitter has stopped: {e.Message}", e));
+        }
+    }
+
+    private async Task StopTransmitterAsync()
+    {
+        try
+        {
+            await _transmitter.WaitAsync(TimeSpan.FromSeconds(2), _time).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            QueueLog("ofdm-fm: transmitter did not stop within 2 s; closing the device");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            QueueLog($"ofdm-fm: transmitter stopped - {e.Message}");
+        }
+    }
+
+    private async Task WaitDeliveryAsync()
+    {
+        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _deliveryHandlerThread))
+        {
+            return;
+        }
+
+        try
+        {
+            await _delivery.WaitAsync(TimeSpan.FromSeconds(2), _time).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            QueueLog("ofdm-fm: receive delivery did not stop within 2 s");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            QueueLog($"ofdm-fm: receive delivery stopped - {e.Message}");
+        }
+    }
+
+    private async Task WaitLogAsync()
+    {
+        if (Environment.CurrentManagedThreadId == Volatile.Read(ref _logHandlerThread))
+        {
+            return;
+        }
+
+        try
+        {
+            await _logPump.WaitAsync(TimeSpan.FromSeconds(2), _time).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // A blocked log writer must not hold up teardown.
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _ = e;
         }
     }
 
@@ -607,12 +798,13 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
 
         byte[] frame = e.Datagram.ToArray();
-        var quality = new FrameQuality(
-            ModeName, frame.Length, CorrectedBytes: null, CrcValid: true, SnrDb: e.QualityDb);
+        // The host's quality figure is not an SNR on the band-tracker scale; leave SnrDb null as
+        // pdn-soundmodem's own frame port and pdn-win do.
+        var quality = new FrameQuality(ModeName, frame.Length, CorrectedBytes: null, CrcValid: true);
         if (!_received.Writer.TryWrite((frame, quality))
             && Interlocked.Exchange(ref _receiveDroppedNoticed, 1) == 0)
         {
-            _log?.Invoke("ofdm-fm: receive queue is full - a frame was dropped");
+            QueueLog("ofdm-fm: receive queue is full - a frame was dropped");
         }
     }
 
@@ -622,7 +814,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         {
             if (e.RateBitsPerSecond > 0)
             {
-                _lastRateBitsPerSecond = (long)Math.Round(e.RateBitsPerSecond);
+                _lastRateBitsPerSecond = e.RateBitsPerSecond;
             }
 
             completion.TrySetResult(e);
@@ -651,11 +843,43 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
-    private void RemoveWaiting(long tag)
+    private bool RemoveWaiting(long tag)
     {
         lock (_waitingLock)
         {
-            _waiting.Remove(tag);
+            return _waiting.Remove(tag);
+        }
+    }
+
+    private void CancelTag(long tag)
+    {
+        try
+        {
+            _modem.Cancel(new HostTag(tag));
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            QueueLog($"ofdm-fm: cancelling a datagram failed - {e.Message}");
+        }
+    }
+
+    private void FailPendingSends(Exception reason)
+    {
+        List<(long Tag, TaskCompletionSource<TransmittedEvent> Completion)> pending = [];
+        lock (_waitingLock)
+        {
+            foreach ((long tag, TaskCompletionSource<TransmittedEvent> completion) in _waiting)
+            {
+                pending.Add((tag, completion));
+            }
+
+            _waiting.Clear();
+        }
+
+        foreach ((long tag, TaskCompletionSource<TransmittedEvent> completion) in pending)
+        {
+            CancelTag(tag);
+            completion.TrySetException(reason);
         }
     }
 
@@ -666,6 +890,53 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         if (Interlocked.Decrement(ref _brackets) < 0)
         {
             Interlocked.Exchange(ref _brackets, 0);
+        }
+    }
+
+    private void OnModemChannelBusy(ChannelBusyEvent e) =>
+        Volatile.Write(ref _modemBusy, e.Busy ? 1 : 0);
+
+    private void OnPttFailed(Exception failure) =>
+        QueueLog($"ofdm-fm: PTT failed - {failure.Message}");
+
+    private void OnTransmitRejected(int subChannel, byte[] frame, Exception failure) =>
+        QueueLog($"ofdm-fm: frame not sent - {failure.Message}");
+
+    private void QueueLog(string line)
+    {
+        _logs.Writer.TryWrite(line);
+    }
+
+    private async Task LogLoopAsync()
+    {
+        try
+        {
+            await foreach (string line in _logs.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                Action<string>? log = _log;
+                if (log is null)
+                {
+                    continue;
+                }
+
+                Volatile.Write(ref _logHandlerThread, Environment.CurrentManagedThreadId);
+                try
+                {
+                    log(line);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    _ = e;
+                }
+                finally
+                {
+                    Volatile.Write(ref _logHandlerThread, 0);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // The channel was completed or the station is being torn down.
         }
     }
 
@@ -683,32 +954,54 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
 
                 bool ours = LinkFrame.TryDecode(frame, out LinkFrame? link);
                 if (ours && link is not null
-                    && !string.Equals(link.Source, Callsign, StringComparison.Ordinal))
+                    && !string.Equals(link.Source, Callsign, StringComparison.Ordinal)
+                    && _configuredPeer is null)
                 {
-                    if (_configuredPeer is null)
-                    {
-                        _learnedPeer = link.Source;
-                    }
+                    _ = Interlocked.CompareExchange(ref _learnedPeer, link.Source, null);
                 }
 
-                _frameLog?.Record(_options.SubChannel, frame, quality, null, _options.RfHz);
                 try
                 {
-                    RawFrameReceived?.Invoke(frame, quality);
-                    if (ours && link is not null)
-                    {
-                        FrameReceived?.Invoke(link, quality);
-                    }
+                    _frameLog?.Record(_options.SubChannel, frame, quality, null, _options.RfHz);
                 }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {
-                    _log?.Invoke($"ofdm-fm: frame handler failed - {e.Message}");
+                    QueueLog($"ofdm-fm: frame log failed - {e.Message}");
+                }
+
+                Volatile.Write(ref _deliveryHandlerThread, Environment.CurrentManagedThreadId);
+                try
+                {
+                    try
+                    {
+                        RawFrameReceived?.Invoke(frame, quality);
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException)
+                    {
+                        QueueLog($"ofdm-fm: raw frame handler failed - {e.Message}");
+                    }
+
+                    if (ours && link is not null && !_disposed)
+                    {
+                        try
+                        {
+                            FrameReceived?.Invoke(link, quality);
+                        }
+                        catch (Exception e) when (e is not OutOfMemoryException)
+                        {
+                            QueueLog($"ofdm-fm: frame handler failed - {e.Message}");
+                        }
+                    }
+                }
+                finally
+                {
+                    Volatile.Write(ref _deliveryHandlerThread, 0);
                 }
             }
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            _log?.Invoke($"ofdm-fm: receive delivery stopped - {e.Message}");
+            QueueLog($"ofdm-fm: receive delivery stopped - {e.Message}");
         }
     }
 }

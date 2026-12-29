@@ -79,12 +79,7 @@ public static class FirstRunWizard
                 : host
                     ? "The MHI modem's over-air mode. Both ends have to be on the same one."
                     : "The modem. Both ends have to be on the same one.",
-            tait
-                ? [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))]
-                : host
-                    ? [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))]
-                    : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m)),
-                       new Choice(ModeLabel(OfdmFmStation.ModeName), OfdmFmStation.ModeName)],
+            ModeChoices(config.Device),
             tait && !TaitModes.IsTait(config.Mode) ? TaitModes.Ffsk : config.Mode);
         if (mode is null)
         {
@@ -128,6 +123,29 @@ public static class FirstRunWizard
             config = config with { AudioCentreHz = null };
         }
 
+        if (DeviceString.TryParse(config.Device, out parsed, out _)
+            && parsed is FlexDeviceString or UberSdrDeviceString)
+        {
+            string? rf = ChoiceDialog.Show(
+                app,
+                "RF frequency",
+                "Where the modem's audio centre is to land, in Hz (e.g. 145725000 for a 2 m FM channel).",
+                [],
+                config.RfFrequencyHz is double current
+                    ? current.ToString("0", CultureInfo.InvariantCulture)
+                    : "",
+                "Frequency in Hz. A FlexRadio tunes its dial from this and an UberSDR listens here.");
+            if (rf is null)
+            {
+                return null;
+            }
+
+            config = double.TryParse(
+                rf, NumberStyles.Float, CultureInfo.InvariantCulture, out double rfHz)
+                ? config with { RfFrequencyHz = rfHz }
+                : config with { RfFrequencyHz = null };
+        }
+
         IReadOnlyList<string> problems = config.Validate();
         if (problems.Count > 0)
         {
@@ -138,12 +156,43 @@ public static class FirstRunWizard
         return config;
     }
 
-    private static string ModeLabel(string mode) =>
+    /// <summary>The mode choices offered for <paramref name="device"/>.</summary>
+    public static IReadOnlyList<Choice> ModeChoices(string device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        DeviceString? parsed = DeviceString.TryParse(device, out DeviceString? found, out _) ? found : null;
+        if (parsed is TaitDeviceString)
+        {
+            return [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))];
+        }
+
+        if (parsed is MhiDeviceString)
+        {
+            return [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))];
+        }
+
+        var choices = new List<Choice>(ModemCatalog.AllModes.Count + 1);
+        foreach (string mode in ModemCatalog.AllModes)
+        {
+            choices.Add(new Choice(ModeLabel(mode), mode));
+        }
+
+        if (!ModemCatalog.IsKnown(OfdmFmStation.ModeName))
+        {
+            choices.Add(new Choice(ModeLabel(OfdmFmStation.ModeName), OfdmFmStation.ModeName));
+        }
+
+        return choices;
+    }
+
+    /// <summary>The picker line for one mode: its name and DSP rate.</summary>
+    public static string ModeLabel(string mode) =>
         string.Create(
             CultureInfo.InvariantCulture,
             $"{mode,-22} {RateFor(mode)} Hz");
 
-    private static int RateFor(string mode) =>
+    /// <summary>The DSP rate shown for <paramref name="mode"/>.</summary>
+    public static int RateFor(string mode) =>
         OfdmFmStation.IsMode(mode) ? OfdmFmStation.SampleRate : ModemCatalog.DspRateFor(mode);
 
     private static string Hz(string label, double hz) =>

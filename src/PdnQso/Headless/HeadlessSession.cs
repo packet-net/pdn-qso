@@ -192,6 +192,13 @@ public sealed class HeadlessSession
     private async Task<int> StreamAsync(HeadlessCommand command, CancellationToken cancellationToken)
     {
         int payload = command.PayloadBytes ?? DefaultStreamPayload();
+        const int MinPayload = 8;
+        if (payload < MinPayload)
+        {
+            Say($"stream: payload {payload} bytes is shorter than the {MinPayload}-byte sequence and timestamp header");
+            return 2;
+        }
+
         int maxPayload = MaxStreamPayload();
         if (payload > maxPayload)
         {

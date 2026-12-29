@@ -16,8 +16,9 @@ public interface IChannelAudioDevice : IAudioDevice
 {
     /// <summary>
     /// Runs the channel's transmit loop until <paramref name="cancellationToken"/> is cancelled
-    /// or the channel stops. The task completes when the loop has stopped, and a fault is the
-    /// output or PTT failure that stopped it.
+    /// or the channel stops. The task completes when the loop has stopped or faults on an output
+    /// failure; a PTT failure is reported through <see cref="SoundModemChannel.PttFailed"/> and
+    /// may leave the loop running.
     /// </summary>
     /// <param name="channel">The channel whose transmitter is being driven.</param>
     /// <param name="cancellationToken">Stops the loop; it unkeys before returning.</param>

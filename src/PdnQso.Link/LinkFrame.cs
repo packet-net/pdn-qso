@@ -258,6 +258,11 @@ public sealed class LinkFrame
             }
         }
 
-        return trimmed;
+        // AX.25 wire addresses have no way to spell SSID 0 or a leading zero; canonicalise here
+        // so the same station gets one string, one LinkAddress and one peer identity everywhere.
+        return ssid == 0
+            ? new string(call)
+            : string.Create(
+                System.Globalization.CultureInfo.InvariantCulture, $"{call}-{ssid}");
     }
 }

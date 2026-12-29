@@ -37,7 +37,7 @@ public static class SettingsDialog
         {
             Title = "Settings",
             Width = Dim.Fill(2),
-            Height = Dim.Fill(2),
+            Height = Dim.Fill(1),
         };
 
         var fields = new Fields(dialog, current);

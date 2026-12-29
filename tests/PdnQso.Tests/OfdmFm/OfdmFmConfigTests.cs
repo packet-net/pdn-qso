@@ -3,6 +3,7 @@ using PdnQso.Link;
 using PdnQso.Link.Chat;
 using PdnQso.Link.OfdmFm;
 using PdnQso.Link.Transfer;
+using PdnQso.Ui;
 
 namespace PdnQso.Tests.OfdmFm;
 
@@ -44,16 +45,22 @@ public class OfdmFmConfigTests
     [Theory]
     [InlineData(-1)]
     [InlineData(1)]
+    [InlineData(8)]
     public void An_Ofdm_Fm_Bandwidth_Cap_Below_The_Modem_Minimum_Is_Refused(int khz)
     {
         (Ofdm() with { OfdmFmBandwidthKhz = khz }).Validate()
-            .Should().ContainSingle(p => p.StartsWith("OFDM-FM bandwidth:", StringComparison.Ordinal));
+            .Should().ContainSingle(p => p.StartsWith("OFDM-FM bandwidth:", StringComparison.Ordinal)
+                                         && p.Contains("9 kHz", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void Zero_Ofdm_Fm_Bandwidth_Means_Uncapped_And_Is_Accepted()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(9)]
+    [InlineData(11)]
+    [InlineData(16)]
+    public void An_Ofdm_Fm_Bandwidth_At_Or_Above_The_Minimum_Or_Uncapped_Is_Accepted(int khz)
     {
-        (Ofdm() with { OfdmFmBandwidthKhz = 0 }).Validate().Should().BeEmpty();
+        (Ofdm() with { OfdmFmBandwidthKhz = khz }).Validate().Should().BeEmpty();
     }
 
     [Fact]
@@ -74,12 +81,12 @@ public class OfdmFmConfigTests
     [Fact]
     public void On_Ofdm_Fm_Chat_Lines_And_File_Blocks_Fit_The_First_Contact_Frame()
     {
+        OfdmFmStation.MaxAx25FrameBytes.Should().Be(331);
+        OfdmFmStation.MaxLinkPayloadBytes.Should().Be(313);
         QsoConfig config = Ofdm();
 
-        config.ToChatOptions().MaxTextBytes.Should().Be(
-            OfdmFmStation.MaxLinkPayloadBytes - ChatPayload.HeaderLength);
-        config.ToFileTransferOptions().BlockSize.Should().Be(
-            OfdmFmStation.MaxLinkPayloadBytes - FileSymbolPayload.HeaderLength);
+        config.ToChatOptions().MaxTextBytes.Should().Be(311);
+        config.ToFileTransferOptions().BlockSize.Should().Be(309);
         config.ToChatOptions().Validate();
         config.ToFileTransferOptions().Validate();
     }
@@ -94,23 +101,51 @@ public class OfdmFmConfigTests
     }
 
     [Fact]
-    public void A_Correspondent_Is_Validated_And_Reaches_Chat_And_Station_Addressing()
+    public void A_Correspondent_Is_Validated_Canonicalised_And_Reaches_Chat_And_Station_Addressing()
     {
         (Ofdm() with { Correspondent = "NOT A CALL" }).Validate()
             .Should().ContainSingle(p => p.StartsWith("Correspondent:", StringComparison.Ordinal));
 
-        QsoConfig config = Ofdm() with { Correspondent = "g0old-3" };
+        QsoConfig config = Ofdm() with { Correspondent = "g0old-0" };
         config.Validate().Should().BeEmpty();
-        config.ToChatOptions().Correspondent.Should().Be("G0OLD-3");
-        config.ToStationOptions().Correspondent.Should().Be("G0OLD-3");
+        config.ToChatOptions().Correspondent.Should().Be("G0OLD");
+        config.ToStationOptions().Correspondent.Should().Be("G0OLD");
+
+        QsoConfig leading = Ofdm() with { Correspondent = "g0old-03" };
+        leading.ToStationOptions().Correspondent.Should().Be("G0OLD-3");
     }
 
     [Fact]
-    public void An_Ofdm_Fm_Station_Is_Offered_By_The_Wizard_List_With_Its_48_KHz_Rate()
+    public void The_Wizard_Offers_Ofdm_Fm_On_Audio_Radios_With_Its_48_KHz_Rate()
     {
-        // The mode is not in ModemCatalog, so the wizard's rate helper and list must know it.
-        OfdmFmStation.IsMode(OfdmFmStation.ModeName).Should().BeTrue();
-        OfdmFmStation.IsMode("OFDM-FM").Should().BeTrue();
-        OfdmFmStation.IsMode("bpsk300").Should().BeFalse();
+        IReadOnlyList<Choice> audio = FirstRunWizard.ModeChoices("plughw:CARD=Device,DEV=0");
+        audio.Should().Contain(c => c.Value == OfdmFmStation.ModeName);
+        audio.Single(c => c.Value == OfdmFmStation.ModeName).Label.Should().Contain("48000 Hz");
+        FirstRunWizard.RateFor(OfdmFmStation.ModeName).Should().Be(48_000);
+        FirstRunWizard.ModeLabel(OfdmFmStation.ModeName).Should().Contain("ofdm-fm");
+
+        FirstRunWizard.ModeChoices("mhi:/dev/ttyACM0").Should()
+            .NotContain(c => c.Value == OfdmFmStation.ModeName);
+        FirstRunWizard.ModeChoices("tait:/dev/ttyUSB0").Should()
+            .NotContain(c => c.Value == OfdmFmStation.ModeName);
+    }
+
+    [Fact]
+    public void The_New_Settings_Round_Trip_Through_The_Config_File()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"pdn-qso-ofdm-{Guid.NewGuid():N}.json");
+        try
+        {
+            QsoConfig written = Ofdm() with { Correspondent = "G0OLD-3", OfdmFmBandwidthKhz = 16 };
+            written.Save(path);
+
+            QsoConfig? read = QsoConfig.Load(path);
+
+            read.Should().Be(written);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }
