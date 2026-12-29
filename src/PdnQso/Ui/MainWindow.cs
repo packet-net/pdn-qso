@@ -40,6 +40,7 @@ public sealed class MainWindow : Window
     public const int LogHistory = 500;
 
     private const int LogPaneHeight = 6;
+    private static readonly TimeSpan RxMonitorCloseGrace = TimeSpan.FromSeconds(5);
 
     private readonly IApplication _app;
     private readonly StationHost _host;
@@ -72,6 +73,7 @@ public sealed class MainWindow : Window
     private Action<ReadOnlyMemory<float>>? _rxAudioHandler;
     private Action<bool>? _rxTransmitHandler;
     private Task? _rxMonitorClosing;
+    private DateTimeOffset _rxMonitorClosingSince;
     private bool _modal;
     private object? _refresh;
 
@@ -239,6 +241,11 @@ public sealed class MainWindow : Window
     private void AttachStation(IStation station)
     {
         StopRxMonitor();
+        if (_rxMonitorClosing is { IsCompleted: true })
+        {
+            _rxMonitorClosing = null;
+        }
+
         if (_station is not null)
         {
             _station.RawFrameReceived -= OnRawFrame;
@@ -448,10 +455,22 @@ public sealed class MainWindow : Window
             return;
         }
 
-        if (_rxMonitorClosing is { IsCompleted: false })
+        if (_rxMonitorClosing is { } closing)
         {
-            WriteLog("rx monitor: previous output is still closing");
-            return;
+            if (closing.IsCompleted)
+            {
+                _rxMonitorClosing = null;
+            }
+            else if (DateTimeOffset.UtcNow - _rxMonitorClosingSince < RxMonitorCloseGrace)
+            {
+                WriteLog("rx monitor: previous output is still closing");
+                return;
+            }
+            else
+            {
+                _rxMonitorClosing = null;
+                WriteLog("rx monitor: previous output did not close; opening a new one");
+            }
         }
 
         IStation station = _station;
@@ -535,7 +554,15 @@ public sealed class MainWindow : Window
         if (monitor is not null)
         {
             monitor.Dispose();
-            _rxMonitorClosing = monitor.Closed;
+            if (monitor.Closed.IsCompleted)
+            {
+                _rxMonitorClosing = null;
+            }
+            else
+            {
+                _rxMonitorClosing = monitor.Closed;
+                _rxMonitorClosingSince = DateTimeOffset.UtcNow;
+            }
         }
     }
 
@@ -646,6 +673,7 @@ public sealed class MainWindow : Window
             _host.Log -= OnLog;
             _host.StationChanged -= OnStationChanged;
             StopRxMonitor();
+            _rxMonitorClosing = null;
             if (_station is not null)
             {
                 _station.RawFrameReceived -= OnRawFrame;

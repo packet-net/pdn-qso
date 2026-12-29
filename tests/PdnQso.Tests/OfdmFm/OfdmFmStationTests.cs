@@ -145,8 +145,21 @@ public class OfdmFmStationTests
         public bool StartThrows { get; init; }
         public Func<CancellationToken, Task>? Transmitter { get; init; }
 
+        private Action<bool>? _pttChanged;
+
         public event Action<float[]>? SamplesReceived { add { } remove { } }
-        public event Action<bool>? PttChanged { add { } remove { } }
+
+        public event Action<bool>? PttChanged
+        {
+            add => _pttChanged += value;
+            remove => _pttChanged -= value;
+        }
+
+        public void SetPtt(bool keyed)
+        {
+            Ptt = keyed;
+            _pttChanged?.Invoke(keyed);
+        }
 
         public void Start()
         {
@@ -707,6 +720,45 @@ public class OfdmFmStationTests
         station.CarrierSense.LinkDown.Should().BeTrue();
         string line = await logged.Task;
         line.Should().Contain("cannot open").And.Contain(missing);
+    }
+
+    [Fact]
+    public async Task Ptt_Edges_Are_Announced_And_Unsubscribed_On_Dispose()
+    {
+        var device = new FakeDevice();
+        var station = new OfdmFmStation(
+            Options(), device, new FakeModem(),
+            new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1),
+            timeProvider: new VirtualClock());
+        station.Start();
+        var edges = new List<bool>();
+        station.TransmittingChanged += edges.Add;
+
+        device.SetPtt(true);
+        device.SetPtt(false);
+        edges.Should().Equal([true, false]);
+
+        await station.DisposeAsync();
+        device.SetPtt(true);
+        edges.Should().Equal([true, false], "a disposed station no longer listens to PTT edges");
+    }
+
+    [Fact]
+    public void A_Start_Failure_Unsubscribes_From_Ptt_Edges()
+    {
+        var device = new FakeDevice { StartThrows = true };
+        var station = new OfdmFmStation(
+            Options(), device, new FakeModem(),
+            new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1),
+            timeProvider: new VirtualClock());
+        var edges = new List<bool>();
+        station.TransmittingChanged += edges.Add;
+
+        Action start = station.Start;
+        start.Should().Throw<IOException>();
+
+        device.SetPtt(true);
+        edges.Should().BeEmpty();
     }
 
     [Fact]

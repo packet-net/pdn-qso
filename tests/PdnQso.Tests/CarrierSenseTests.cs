@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Packet.Radio;
 using Packet.Radio.Tait;
+using Packet.Radio.Tait.Ccdi;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems;
@@ -293,6 +294,61 @@ public class CarrierSenseTests
         carrier.RadioBusy.Should().BeFalse("a routine PROGRESS re-assert does not discard a fresh report");
         carrier.Busy.Should().BeFalse("the radio clear still overrules audio");
         carrier.Problem.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_Radio_Restart_Notice_Invalidates_The_Dcd_Until_A_Fresh_Report()
+    {
+        var clock = new VirtualClock();
+        var audio = new FakeBusy(true);
+        var radio = new FakeRadio();
+        var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromSeconds(30) };
+        await using RadioCarrier carrier = RadioCarrier.OpenForTest(
+            Tait(), _ => { }, audio, _ => radio, timing, clock);
+
+        await Settle(clock, () => radio.ProgressCalls > 0 && carrier.Problem is null);
+        radio.SetBusy(false);
+        await Settle(clock, () => carrier.RadioBusy == false);
+        int progressBefore = radio.ProgressCalls;
+
+        radio.Restart();
+        await Settle(clock,
+            () => carrier.RadioBusy is null && radio.ProgressCalls > progressBefore);
+        carrier.Busy.Should().BeTrue("audio decides until a fresh report after the restart");
+        carrier.RadioOnly.Busy.Should().BeNull();
+
+        radio.SetBusy(false);
+        await Settle(clock, () => carrier.RadioBusy == false);
+        carrier.Busy.Should().BeFalse("a fresh report after the restart is believed");
+    }
+
+    [Fact]
+    public async Task A_Radio_Error_Reply_During_Boot_Invalidates_Dcd_Like_A_Timeout()
+    {
+        var clock = new VirtualClock();
+        var audio = new FakeBusy(true);
+        var radio = new FakeRadio();
+        Exception? rssiError = null;
+        radio.OnRssi = _ => rssiError is null
+            ? ValueTask.FromResult(-90f)
+            : ValueTask.FromException<float>(rssiError);
+        var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromSeconds(30) };
+        await using RadioCarrier carrier = RadioCarrier.OpenForTest(
+            Tait(), _ => { }, audio, _ => radio, timing, clock);
+
+        await Settle(clock, () => radio.ProgressCalls > 0 && carrier.Problem is null);
+        radio.SetBusy(false);
+        await Settle(clock, () => carrier.RadioBusy == false);
+
+        rssiError = new TaitCcdiException("q0450645C", new CcdiErrorMessage('1', 0x02));
+        await Settle(clock, () => carrier.RadioBusy is null);
+        carrier.Busy.Should().BeTrue("audio decides while the radio is not answering properly");
+
+        rssiError = null;
+        await Settle(clock, () => carrier.Problem is null);
+        carrier.RadioBusy.Should().BeNull("the old clear is not trusted again until a fresh report");
+        radio.SetBusy(false);
+        await Settle(clock, () => carrier.RadioBusy == false);
     }
 
     [Fact]
@@ -689,6 +745,12 @@ public class CarrierSenseTests
         public Func<CancellationToken, ValueTask<float>>? OnRssi { get; set; }
 
         public event EventHandler<CarrierSenseChange>? CarrierSenseChanged;
+
+        public event EventHandler<CcdiProgressMessage>? ProgressReceived;
+
+        public void Restart() =>
+            ProgressReceived?.Invoke(
+                this, new CcdiProgressMessage(CcdiProgressType.RadioRestarted, string.Empty));
 
         public void SetBusy(bool? busy)
         {

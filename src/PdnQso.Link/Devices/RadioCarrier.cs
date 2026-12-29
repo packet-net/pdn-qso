@@ -1,5 +1,6 @@
 using Packet.Radio;
 using Packet.Radio.Tait;
+using Packet.Radio.Tait.Ccdi;
 using Packet.SoundModem.CarrierSense;
 
 namespace PdnQso.Link.Devices;
@@ -16,6 +17,8 @@ internal interface IRadioCarrierDevice : IAsyncDisposable
     TaitConnectionState ConnectionState { get; }
 
     event EventHandler<CarrierSenseChange>? CarrierSenseChanged;
+
+    event EventHandler<CcdiProgressMessage>? ProgressReceived;
 
     ValueTask<float> ReadRssiDbmAsync(CancellationToken cancellationToken = default);
 
@@ -37,6 +40,12 @@ internal sealed class TaitRadioCarrierDevice(TaitCcdiRadio radio) : IRadioCarrie
     {
         add => radio.CarrierSenseChanged += value;
         remove => radio.CarrierSenseChanged -= value;
+    }
+
+    public event EventHandler<CcdiProgressMessage>? ProgressReceived
+    {
+        add => radio.ProgressReceived += value;
+        remove => radio.ProgressReceived -= value;
     }
 
     public ValueTask<float> ReadRssiDbmAsync(CancellationToken cancellationToken = default) =>
@@ -111,6 +120,7 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
     private bool _rssiNoticeSent;
     private bool _dcdFresh;
     private bool _acceptDcd;
+    private bool _restartPending;
     private TaitProtocolMode _notifiedMode;
     private string? _trouble;
     private DateTimeOffset _lastDcdChange;
@@ -162,6 +172,7 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
         _lastDcdChange = time.GetUtcNow();
         _notifiedMode = _radio.Mode;
         _radio.CarrierSenseChanged += OnCarrierSenseChanged;
+        _radio.ProgressReceived += OnProgressReceived;
         CancellationToken token = _stopping.Token;
         _loop = Task.Run(() => RunAsync(token));
     }
@@ -431,6 +442,7 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
             try
             {
                 _radio.CarrierSenseChanged -= OnCarrierSenseChanged;
+                _radio.ProgressReceived -= OnProgressReceived;
             }
             catch (Exception)
             {
@@ -460,6 +472,28 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
 
             _lastDcdChange = _time.GetUtcNow();
             _dcdFresh = true;
+        }
+    }
+
+    private void OnProgressReceived(object? sender, CcdiProgressMessage message)
+    {
+        if (message.Type != CcdiProgressType.RadioRestarted)
+        {
+            return;
+        }
+
+        // The radio restarted, so its PROGRESS session is gone and the driver's DCD value is
+        // from before the reset until the radio reports again.
+        lock (_gate)
+        {
+            _dcdFresh = false;
+            _acceptDcd = false;
+            _progressOn = false;
+            _progressError = null;
+            _trouble = null;
+            _rssiKnown = false;
+            _rssiError = null;
+            _restartPending = true;
         }
     }
 
@@ -505,7 +539,14 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                     continue;
                 }
 
-                if (healed)
+                bool restart;
+                lock (_gate)
+                {
+                    restart = _restartPending;
+                    _restartPending = false;
+                }
+
+                if (healed || restart)
                 {
                     nextProgress = _time.GetUtcNow();
                 }
@@ -799,8 +840,24 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
         public bool? Busy => owner.RadioBusy;
     }
 
-    private static bool IsOutage(Exception e) =>
-        e is TimeoutException or IOException || e.InnerException is TimeoutException or IOException;
+    private static bool IsOutage(Exception e)
+    {
+        if (e is TimeoutException or IOException or FormatException)
+        {
+            return true;
+        }
+
+        if (e.InnerException is not null && IsOutage(e.InnerException))
+        {
+            return true;
+        }
+
+        // A radio that is booting can answer with a CCDI error where a query was expected. Only
+        // "unsupported command" and "parameter error" are the deterministic replies of a radio
+        // that will never support the query; anything else means it did not answer properly.
+        return e is TaitCcdiException ccdi
+            && ccdi.Error is not { Category: '0', ErrorNumber: 0x01 or 0x03 };
+    }
 
     private async Task DelayAsync(TimeSpan delay, CancellationToken token)
     {

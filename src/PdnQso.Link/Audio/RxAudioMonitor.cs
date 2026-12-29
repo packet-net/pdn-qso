@@ -193,7 +193,7 @@ public sealed class RxAudioMonitor : IDisposable
                 _output.Write(chunk);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             bool report;
             lock (_gate)
@@ -211,7 +211,7 @@ public sealed class RxAudioMonitor : IDisposable
                 {
                     _faulted?.Invoke(ex);
                 }
-                catch (Exception)
+                catch (Exception e) when (e is not OutOfMemoryException)
                 {
                     // A fault reporter's own failure must not kill the process from this thread.
                 }

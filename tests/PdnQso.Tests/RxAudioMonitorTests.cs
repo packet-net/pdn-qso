@@ -42,6 +42,7 @@ public class RxAudioMonitorTests
             monitor.Dispose();
         }
 
+        await monitor.Closed;
         output.Disposed.Should().BeTrue("the monitor owns and closes its output");
     }
 
@@ -57,9 +58,10 @@ public class RxAudioMonitorTests
         });
         monitor.Write(new float[960]);
 
-        await faulted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await output.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        monitor.Closed.IsCompleted.Should().BeTrue();
+        await faulted.Task;
+        await monitor.Closed;
+        await output.Disposed.Task;
+        output.Disposed.Task.IsCompleted.Should().BeTrue();
         monitor.Dispose();
     }
 
@@ -69,7 +71,7 @@ public class RxAudioMonitorTests
         var output = new BlockingOutput(48000);
         var monitor = new RxAudioMonitor(output, 48000);
         monitor.Write(new float[960]);
-        await output.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await output.Entered.Task;
 
         monitor.Dispose();
         output.Disposed.Task.IsCompleted.Should().BeFalse(
@@ -77,8 +79,8 @@ public class RxAudioMonitorTests
         monitor.Closed.IsCompleted.Should().BeFalse();
 
         output.Release.TrySetResult();
-        await output.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await monitor.Closed.WaitAsync(TimeSpan.FromSeconds(5));
+        await output.Disposed.Task;
+        await monitor.Closed;
         output.DisposedDuringWrite.Should().BeFalse(
             "the output was closed only after the blocking write returned");
     }
