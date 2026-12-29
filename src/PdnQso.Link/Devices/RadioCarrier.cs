@@ -121,6 +121,7 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
     private bool _dcdFresh;
     private bool _acceptDcd;
     private bool _restartPending;
+    private long _restartGeneration;
     private TaitProtocolMode _notifiedMode;
     private string? _trouble;
     private DateTimeOffset _lastDcdChange;
@@ -494,6 +495,7 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
             _rssiKnown = false;
             _rssiError = null;
             _restartPending = true;
+            _restartGeneration++;
         }
     }
 
@@ -539,22 +541,17 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                     continue;
                 }
 
-                bool restart;
-                lock (_gate)
-                {
-                    restart = _restartPending;
-                    _restartPending = false;
-                }
-
-                if (healed || restart)
-                {
-                    nextProgress = _time.GetUtcNow();
-                }
-
                 DateTimeOffset now = _time.GetUtcNow();
                 bool ready;
                 lock (_gate)
                 {
+                    bool restart = _restartPending;
+                    _restartPending = false;
+                    if (healed || restart)
+                    {
+                        nextProgress = now;
+                    }
+
                     ready = _progressOn && _progressError is null && _trouble is null;
                 }
 
@@ -567,11 +564,13 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                     }
 
                     bool recovered;
+                    long generation;
                     lock (_gate)
                     {
                         _dcdFresh = false;
                         _acceptDcd = true;
                         _lastDcdChange = _time.GetUtcNow();
+                        generation = _restartGeneration;
                     }
 
                     try
@@ -579,15 +578,27 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                         await radio.SetProgressMessagesAsync(true, token).ConfigureAwait(false);
                         lock (_gate)
                         {
-                            recovered = _progressNoticeSent;
-                            _progressAttempted = true;
-                            _progressOn = true;
-                            _progressError = null;
-                            _trouble = null;
-                            _rssiFailures = 0;
-                            _rssiError = null;
-                            _rssiNoticeSent = false;
-                            _progressNoticeSent = false;
+                            if (generation != _restartGeneration)
+                            {
+                                // A radio restart during the enable was already handled by
+                                // OnProgressReceived; the stale continuation must not re-enable DCD.
+                                recovered = false;
+                                _progressOn = false;
+                                _acceptDcd = false;
+                                _dcdFresh = false;
+                            }
+                            else
+                            {
+                                recovered = _progressNoticeSent;
+                                _progressAttempted = true;
+                                _progressOn = true;
+                                _progressError = null;
+                                _trouble = null;
+                                _rssiFailures = 0;
+                                _rssiError = null;
+                                _rssiNoticeSent = false;
+                                _progressNoticeSent = false;
+                            }
                         }
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -597,23 +608,37 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                     catch (Exception e)
                     {
                         bool first;
+                        bool stale;
                         lock (_gate)
                         {
-                            _progressAttempted = true;
-                            _progressOn = false;
-                            _progressError = e.Message;
-                            _dcdFresh = false;
-                            _acceptDcd = false;
-                            first = !_progressNoticeSent;
-                            _progressNoticeSent = true;
+                            stale = generation != _restartGeneration;
+                            first = false;
+                            if (!stale)
+                            {
+                                _progressAttempted = true;
+                                _progressOn = false;
+                                _progressError = e.Message;
+                                _dcdFresh = false;
+                                _acceptDcd = false;
+                                first = !_progressNoticeSent;
+                                _progressNoticeSent = true;
+                            }
                         }
 
-                        if (first)
+                        if (!stale && first)
                         {
                             Notify($"{ErrorPrefix}the radio would not enable PROGRESS messages ({e.Message}); no DCD.");
                         }
 
-                        nextProgress = _time.GetUtcNow() + _timing.ProbeRetry;
+                        nextProgress = stale
+                            ? _time.GetUtcNow()
+                            : _time.GetUtcNow() + _timing.ProbeRetry;
+                        if (stale)
+                        {
+                            await Task.Yield();
+                            continue;
+                        }
+
                         await DelayAsync(_timing.ProbeRetry, token).ConfigureAwait(false);
                         continue;
                     }
@@ -623,7 +648,9 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
                         Notify($"{ErrorPrefix}{Port}: the radio is answering, PROGRESS messages on");
                     }
 
-                    nextProgress = _time.GetUtcNow() + _timing.ProgressRecheck;
+                    nextProgress = generation != _restartGeneration
+                        ? _time.GetUtcNow()
+                        : _time.GetUtcNow() + _timing.ProgressRecheck;
                     nextPoll = _time.GetUtcNow();
                     continue;
                 }
@@ -790,11 +817,22 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
 
     private async Task<bool> PollRssiAsync(IRadioCarrierDevice radio, CancellationToken token)
     {
+        long generation;
+        lock (_gate)
+        {
+            generation = _restartGeneration;
+        }
+
         try
         {
             float dbm = await radio.ReadRssiDbmAsync(token).ConfigureAwait(false);
             lock (_gate)
             {
+                if (generation != _restartGeneration)
+                {
+                    return false;
+                }
+
                 bool recheck = _rssiFailures > 0 || _rssiError is not null;
                 _rssiDbm = dbm;
                 _rssiKnown = true;
@@ -814,6 +852,11 @@ internal sealed class RadioCarrier : IChannelBusySource, IBusyReadingSource, IAs
             bool outage = IsOutage(e);
             lock (_gate)
             {
+                if (generation != _restartGeneration)
+                {
+                    return false;
+                }
+
                 _rssiFailures++;
                 _rssiKnown = false;
                 _rssiError = e.Message;

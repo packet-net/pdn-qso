@@ -297,12 +297,12 @@ public class CarrierSenseTests
     }
 
     [Fact]
-    public async Task A_Radio_Restart_Notice_Invalidates_The_Dcd_Until_A_Fresh_Report()
+    public async Task A_Radio_Restart_Notice_Invalidates_The_Dcd_And_Reenables_Promptly()
     {
         var clock = new VirtualClock();
         var audio = new FakeBusy(true);
         var radio = new FakeRadio();
-        var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromSeconds(30) };
+        var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromMinutes(5) };
         await using RadioCarrier carrier = RadioCarrier.OpenForTest(
             Tait(), _ => { }, audio, _ => radio, timing, clock);
 
@@ -313,13 +313,75 @@ public class CarrierSenseTests
 
         radio.Restart();
         await Settle(clock,
-            () => carrier.RadioBusy is null && radio.ProgressCalls > progressBefore);
+            () => carrier.RadioBusy is null
+                  && carrier.Problem is null
+                  && radio.ProgressCalls > progressBefore,
+            budget: TimeSpan.FromSeconds(1));
         carrier.Busy.Should().BeTrue("audio decides until a fresh report after the restart");
         carrier.RadioOnly.Busy.Should().BeNull();
 
         radio.SetBusy(false);
         await Settle(clock, () => carrier.RadioBusy == false);
         carrier.Busy.Should().BeFalse("a fresh report after the restart is believed");
+    }
+
+    [Fact]
+    public async Task A_Radio_Restart_During_Progress_Enable_Is_Retried_And_Dcd_Still_Works()
+    {
+        var clock = new VirtualClock();
+        var audio = new FakeBusy(true);
+        var radio = new FakeRadio();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int blocked = 0;
+        radio.OnSetProgress = _ =>
+        {
+            if (Interlocked.Exchange(ref blocked, 1) == 0)
+            {
+                entered.TrySetResult();
+                return release.Task;
+            }
+
+            return Task.CompletedTask;
+        };
+        var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromMinutes(5) };
+        await using RadioCarrier carrier = RadioCarrier.OpenForTest(
+            Tait(), _ => { }, audio, _ => radio, timing, clock);
+
+        await entered.Task;
+        radio.Restart();
+        release.TrySetResult();
+        await Settle(clock,
+            () => radio.ProgressCalls >= 2 && carrier.Problem is null,
+            budget: TimeSpan.FromSeconds(1));
+        radio.SetBusy(false);
+        await Settle(clock, () => carrier.RadioBusy == false);
+        carrier.Busy.Should().BeFalse("DCD is still accepted after the stale enable completes");
+    }
+
+    [Theory]
+    [InlineData(0x01)]
+    [InlineData(0x03)]
+    public async Task An_Unsupported_Or_Parameter_Ccdi_Error_Does_Not_Invalidate_Dcd(byte error)
+    {
+        var clock = new VirtualClock();
+        var audio = new FakeBusy(true);
+        var radio = new FakeRadio();
+        radio.OnRssi = _ => ValueTask.FromException<float>(
+            new TaitCcdiException("q0450645C", new CcdiErrorMessage('0', error)));
+        var timing = FastTiming() with { ProgressRecheck = TimeSpan.FromMinutes(5) };
+        await using RadioCarrier carrier = RadioCarrier.OpenForTest(
+            Tait(), _ => { }, audio, _ => radio, timing, clock);
+
+        await Settle(clock, () => radio.ProgressCalls > 0 && carrier.Problem is null);
+        radio.SetBusy(false);
+        await Settle(clock, () => carrier.RadioBusy == false);
+        await Settle(clock,
+            () => carrier.Problem?.Contains("RSSI reads failing", StringComparison.Ordinal) == true);
+
+        carrier.LinkDown.Should().BeFalse("an unsupported query is not a faulted link");
+        carrier.RadioBusy.Should().BeFalse("the DCD clear stays trusted");
+        carrier.Busy.Should().BeFalse();
     }
 
     [Fact]

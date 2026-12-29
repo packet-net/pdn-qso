@@ -141,16 +141,16 @@ public sealed class RxAudioMonitor : IDisposable
         {
             (_output as IDisposable)?.Dispose();
         }
-        catch (Exception)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
         }
     }
 
     private void Run()
     {
-        var chunk = new float[_chunk];
         try
         {
+            var chunk = new float[_chunk];
             while (true)
             {
                 lock (_gate)
@@ -219,8 +219,14 @@ public sealed class RxAudioMonitor : IDisposable
         }
         finally
         {
-            DisposeOutput();
-            _closed.TrySetResult();
+            try
+            {
+                DisposeOutput();
+            }
+            finally
+            {
+                _closed.TrySetResult();
+            }
         }
     }
 }

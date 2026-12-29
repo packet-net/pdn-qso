@@ -744,13 +744,14 @@ public class OfdmFmStationTests
     }
 
     [Fact]
-    public void A_Start_Failure_Unsubscribes_From_Ptt_Edges()
+    public async Task A_Start_Failure_Unsubscribes_From_Ptt_Edges_And_Disposes()
     {
         var device = new FakeDevice { StartThrows = true };
         var station = new OfdmFmStation(
             Options(), device, new FakeModem(),
             new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1),
             timeProvider: new VirtualClock());
+        await using var owned = station;
         var edges = new List<bool>();
         station.TransmittingChanged += edges.Add;
 
@@ -759,6 +760,9 @@ public class OfdmFmStationTests
 
         device.SetPtt(true);
         edges.Should().BeEmpty();
+
+        await station.DisposeAsync();
+        device.Disposed.Should().BeTrue();
     }
 
     [Fact]
