@@ -112,6 +112,51 @@ public class HeadlessSessionTests
     }
 
     [Fact]
+    public async Task A_Chat_Line_Longer_Than_The_Modes_Limit_Is_Refused_With_Exit_Two()
+    {
+        await using var rig = new Rig();
+
+        int code = await rig.Asking().RunAsync(
+            new HeadlessCommand(HeadlessAction.Chat) { Text = new string('x', 200) },
+            CancellationToken.None);
+
+        code.Should().Be(2);
+        rig.AskerOutput.ToString().Should().Contain("allows 105");
+    }
+
+    [Fact]
+    public async Task A_Stream_Payload_Below_The_Sequence_Header_Is_Refused_With_Exit_Two()
+    {
+        await using var rig = new Rig();
+        Task<int> responding = await rig.StartResponderAsync();
+
+        int code = await rig.Asking().RunAsync(
+            new HeadlessCommand(HeadlessAction.Stream) { Count = 1, PayloadBytes = 4 },
+            CancellationToken.None);
+
+        code.Should().Be(2);
+        rig.AskerOutput.ToString().Should().Contain("8-byte");
+        await rig.StopResponder.CancelAsync();
+        await responding;
+    }
+
+    [Fact]
+    public async Task A_Stream_Payload_Above_The_Stations_Frame_Limit_Is_Refused_With_The_Limit()
+    {
+        await using var rig = new Rig();
+        Task<int> responding = await rig.StartResponderAsync();
+
+        int code = await rig.Asking().RunAsync(
+            new HeadlessCommand(HeadlessAction.Stream) { Count = 1, PayloadBytes = 108 },
+            CancellationToken.None);
+
+        code.Should().Be(2);
+        rig.AskerOutput.ToString().Should().Contain("107");
+        await rig.StopResponder.CancelAsync();
+        await responding;
+    }
+
+    [Fact]
     public async Task A_Ping_With_Nobody_Answering_Exits_One()
     {
         await using var rig = new Rig();

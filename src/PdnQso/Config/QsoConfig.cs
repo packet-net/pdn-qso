@@ -6,6 +6,7 @@ using PdnQso.Link;
 using PdnQso.Link.Chat;
 using PdnQso.Link.Devices;
 using PdnQso.Link.Mhi;
+using PdnQso.Link.OfdmFm;
 using PdnQso.Link.Fountain;
 using PdnQso.Link.Tait;
 using PdnQso.Link.Transfer;
@@ -14,8 +15,8 @@ namespace PdnQso.Config;
 
 /// <summary>
 /// Everything the settings dialog holds, as it is written to
-/// <c>~/.config/pdn-qso/config.json</c>: design.md section 6's list, plus the two things that
-/// list needed and did not have (an RF frequency, and which PTT line a sound card keys with).
+/// <c>~/.config/pdn-qso/config.json</c>: design.md section 6's list plus the RF frequency, the
+/// PTT line a sound card keys with, the correspondent and OFDM-FM's bandwidth cap.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -39,10 +40,24 @@ public sealed record QsoConfig
     /// <summary>This station's callsign, <c>CALL</c> or <c>CALL-SSID</c>.</summary>
     public string Callsign { get; init; } = "";
 
-    /// <summary>The modem mode, from <c>ModemCatalog.AllModes</c>, or one of the Tait radio's
-    /// own (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On an <c>mhi:</c> device it is
+    /// <summary>The modem mode, from <c>ModemCatalog.AllModes</c>, the adaptive
+    /// <c>ofdm-fm</c> station on a radio with audio, or one of the Tait radio's own
+    /// (<see cref="TaitModes.All"/>) on a <c>tait:</c> device. On an <c>mhi:</c> device it is
     /// the modem's over-air mode, using the same pdn-soundmodem mode names.</summary>
     public string Mode { get; init; } = "bpsk300";
+
+    /// <summary>
+    /// The one station this QSO is with, <c>CALL</c> or <c>CALL-SSID</c>, or null for whoever
+    /// calls. Chat filters to it and OFDM-FM addresses datagrams to it from the first frame;
+    /// without it OFDM-FM learns the peer from the first frame heard.
+    /// </summary>
+    public string? Correspondent { get; init; }
+
+    /// <summary>
+    /// OFDM-FM's occupied-bandwidth cap in kHz: 11 suits a 12.5 kHz FM channel, 16 a 25 kHz
+    /// one; 0 leaves it uncapped. Only OFDM-FM uses it.
+    /// </summary>
+    public int OfdmFmBandwidthKhz { get; init; } = 11;
 
     /// <summary>The modem's audio centre in Hz; null takes the mode's own default.</summary>
     public double? AudioCentreHz { get; init; }
@@ -72,6 +87,21 @@ public sealed record QsoConfig
     /// <summary>Transmit power to set at start-up, in the device's own unit (watts on a Flex,
     /// per cent of the mixer's range on a sound card); null leaves whatever is there.</summary>
     public double? Power { get; init; }
+
+    /// <summary>Where carrier sense comes from: audio/modem by default, or a Tait radio's
+    /// CCDI control port with its own DCD and RSSI. A null in a hand-edited file means audio.</summary>
+    public CarrierSenseSettings CarrierSense
+    {
+        get;
+        init => field = value ?? new CarrierSenseSettings();
+    } = new();
+
+    /// <summary>RX monitor listening volume in dB, clamped to -40..0 (never gain).</summary>
+    public double RxMonitorDb
+    {
+        get;
+        init => field = double.IsFinite(value) ? Math.Clamp(value, -40, 0) : -12;
+    } = -12;
 
     /// <summary>Which PTT line a sound card keys with: <c>none</c>, <c>cm108</c>, <c>serial</c>.</summary>
     public string PttType { get; init; } = "none";
@@ -170,6 +200,17 @@ public sealed record QsoConfig
     [JsonIgnore]
     public bool IsTaitMode => TaitModes.IsTait(Mode);
 
+    /// <summary>True when the mode is the adaptive OFDM-FM station.</summary>
+    [JsonIgnore]
+    public bool IsOfdmFm => OfdmFmStation.IsMode(Mode);
+
+    /// <summary>The DSP rate the configured mode runs at, or null when the mode is not an
+    /// audio modem this tool knows.</summary>
+    [JsonIgnore]
+    public int? ModeSampleRateHz => IsOfdmFm
+        ? OfdmFmStation.SampleRate
+        : ModemCatalog.IsKnown(Mode) ? ModemCatalog.DspRateFor(Mode) : null;
+
 
     /// <summary>
     /// This user's home directory. <c>DoNotVerify</c> throughout, like every other path here:
@@ -227,7 +268,9 @@ public sealed record QsoConfig
     /// <summary>Who this station identifies as.</summary>
     [JsonIgnore]
     public string ResolvedIdentCallsign =>
-        string.IsNullOrWhiteSpace(IdentCallsign) ? Callsign : IdentCallsign;
+        string.IsNullOrWhiteSpace(IdentCallsign)
+            ? CanonicalAddress(Callsign)
+            : CanonicalAddress(IdentCallsign);
 
     /// <summary>
     /// The audio centre the modem will actually run at: what was set, or the mode's own default,
@@ -235,7 +278,8 @@ public sealed record QsoConfig
     /// </summary>
     [JsonIgnore]
     public double? ResolvedAudioCentreHz =>
-        IsMhiDevice || !ModemCatalog.IsKnown(Mode) || !ModemCatalog.AcceptsCentreFrequency(Mode)
+        IsMhiDevice || IsOfdmFm || !ModemCatalog.IsKnown(Mode)
+            || !ModemCatalog.AcceptsCentreFrequency(Mode)
             ? null
             : AudioCentreHz ?? ModemCatalog.DefaultCentreFrequencyFor(Mode);
 
@@ -252,6 +296,7 @@ public sealed record QsoConfig
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         AllowTrailingCommas = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
+        Converters = { new JsonStringEnumConverter() },
     };
 
     /// <summary>Reads the config at <paramref name="path"/>, or null if there is not one.</summary>
@@ -320,6 +365,19 @@ public sealed record QsoConfig
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(Correspondent))
+        {
+            try
+            {
+                _ = new LinkFrame(
+                    "QSO", LinkFrameType.Hello, 0, destination: Correspondent.Trim());
+            }
+            catch (ArgumentException e)
+            {
+                problems.Add($"Correspondent: {e.Message.Split(" (Parameter")[0]}");
+            }
+        }
+
         if (!DeviceString.TryParse(Device, out DeviceString? device, out string? deviceError))
         {
             problems.Add($"Device: {deviceError}");
@@ -327,7 +385,13 @@ public sealed record QsoConfig
 
         if (device is MhiDeviceString)
         {
-            if (!ModemCatalog.IsKnown(Mode))
+            if (IsOfdmFm)
+            {
+                problems.Add(
+                    "Mode: ofdm-fm needs a radio with audio (ALSA, Flex, UberSDR or pipe), "
+                    + "not an MHI modem.");
+            }
+            else if (!ModemCatalog.IsKnown(Mode))
             {
                 string[] near = ModemCatalog.NearestModes(Mode);
                 problems.Add(
@@ -374,6 +438,25 @@ public sealed record QsoConfig
                 $"Mode: a Tait radio runs its own modems, {string.Join(" or ", TaitModes.All)}, "
                 + $"and not {Mode}.");
         }
+        else if (IsOfdmFm)
+        {
+            if (AudioCentreHz is not null)
+            {
+                problems.Add(
+                    "Audio centre: ofdm-fm places its own tones in the FM audio band and takes "
+                    + "no centre. Leave it blank.");
+            }
+
+            if (OfdmFmBandwidthKhz < 0
+                || (OfdmFmBandwidthKhz > 0
+                    && OfdmFmBandwidthKhz < OfdmFmStation.MinimumWholeBandwidthKhz))
+            {
+                problems.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"OFDM-FM bandwidth: {OfdmFmStation.MinimumWholeBandwidthKhz} kHz is the narrowest whole-kHz cap the modem can send, and 0 leaves it uncapped."));
+            }
+        }
         else if (!ModemCatalog.IsKnown(Mode))
         {
             string[] near = ModemCatalog.NearestModes(Mode);
@@ -389,7 +472,8 @@ public sealed record QsoConfig
                     $"Audio centre: {Mode} has a centre fixed by its specification and will not "
                     + "take one. Leave it blank.");
             }
-            else if (centre <= 0 || centre >= ModemCatalog.DspRateFor(Mode) / 2.0)
+            else if (!double.IsFinite(centre) || centre <= 0
+                     || centre >= ModemCatalog.DspRateFor(Mode) / 2.0)
             {
                 problems.Add(
                     string.Create(
@@ -406,9 +490,9 @@ public sealed record QsoConfig
                 "RF frequency: an UberSDR receiver has to be told where to listen.");
         }
 
-        if (RfFrequencyHz is double rf && rf <= 0)
+        if (RfFrequencyHz is double rf && (!double.IsFinite(rf) || rf <= 0))
         {
-            problems.Add("RF frequency: it is a frequency in Hz, so it is above zero.");
+            problems.Add("RF frequency: it is a finite frequency in Hz, so it is above zero.");
         }
 
         if (TxDelayMs < 0)
@@ -416,27 +500,30 @@ public sealed record QsoConfig
             problems.Add("TX delay: it cannot be negative.");
         }
 
-        if (InputGain <= 0 || OutputGain <= 0)
+        if (!double.IsFinite(InputGain) || !double.IsFinite(OutputGain)
+            || !float.IsFinite((float)InputGain) || !float.IsFinite((float)OutputGain)
+            || (float)InputGain <= 0f || (float)OutputGain <= 0f
+            || InputGain <= 0 || OutputGain <= 0)
         {
-            problems.Add("Gain: a gain of zero is silence, and a negative one is nonsense.");
+            problems.Add("Gain: a gain has to be finite and representable in single precision, and above zero; zero is silence.");
         }
 
         if (CaptureRateHz <= 0)
         {
             problems.Add("Capture rate: it is a sample rate in Hz.");
         }
-        else if (ModemCatalog.IsKnown(Mode)
+        else if (ModeSampleRateHz is int modeRate
                  && device is AlsaDeviceString
-                 && CaptureRateHz % ModemCatalog.DspRateFor(Mode) != 0)
+                 && CaptureRateHz % modeRate != 0)
         {
             problems.Add(
                 $"Capture rate: {CaptureRateHz} Hz is not a whole multiple of the "
-                + $"{ModemCatalog.DspRateFor(Mode)} Hz {Mode} runs at. 48000 works for every mode.");
+                + $"{modeRate} Hz {Mode} runs at. 48000 works for every mode.");
         }
 
-        if (Power is double power && power < 0)
+        if (Power is double power && (!double.IsFinite(power) || power < 0))
         {
-            problems.Add("Power: it cannot be negative.");
+            problems.Add("Power: it has to be a finite number and cannot be negative.");
         }
 
         if (PttType is not ("none" or "cm108" or "serial"))
@@ -460,9 +547,9 @@ public sealed record QsoConfig
             problems.Add("Ident interval: it has to be more than nothing.");
         }
 
-        if (IdentEnabled && IdentWpm <= 0)
+        if (IdentEnabled && (!double.IsFinite(IdentWpm) || IdentWpm <= 0))
         {
-            problems.Add("Ident speed: it is words per minute, so it is above zero.");
+            problems.Add("Ident speed: it is words per minute, so it is a finite number above zero.");
         }
 
         if (AckTimeoutMs <= 0)
@@ -489,9 +576,10 @@ public sealed record QsoConfig
             problems.Add("Perf CSV: give a full path.");
         }
 
-        if (FountainC <= 0 || FountainDelta is <= 0 or >= 1)
+        if (!double.IsFinite(FountainC) || FountainC <= 0
+            || !double.IsFinite(FountainDelta) || FountainDelta is <= 0 or >= 1)
         {
-            problems.Add("Fountain: c is above zero and delta is between zero and one.");
+            problems.Add("Fountain: c and delta are finite, c is above zero and delta is between zero and one.");
         }
 
         return problems;
@@ -548,15 +636,29 @@ public sealed record QsoConfig
             AckTimeoutBase = TimeSpan.FromMilliseconds(Math.Max(1, AckTimeoutMs)),
             MaxRetries = MaxRetries,
             StepWaveform = StepWaveform,
+            Correspondent = CanonicalCorrespondent(),
         };
 
-        return IsTaitMode
-            ? options with
+        if (IsTaitMode)
+        {
+            return options with
             {
                 MaxTextBytes = Math.Min(
                     options.MaxTextBytes, TaitModes.MaxPayloadBytes(Mode) - ChatPayload.HeaderLength),
-            }
-            : options;
+            };
+        }
+
+        if (IsOfdmFm)
+        {
+            return options with
+            {
+                MaxTextBytes = Math.Min(
+                    options.MaxTextBytes,
+                    OfdmFmStation.MaxLinkPayloadBytes - ChatPayload.HeaderLength),
+            };
+        }
+
+        return options;
     }
 
     /// <summary>The file transfer options this config asks for.</summary>
@@ -571,13 +673,26 @@ public sealed record QsoConfig
             Fountain = LtParameters.Default with { C = FountainC, Delta = FountainDelta },
         };
 
-        return IsTaitMode
-            ? options with
+        if (IsTaitMode)
+        {
+            return options with
             {
                 BlockSize = Math.Min(
                     options.BlockSize, TaitModes.MaxPayloadBytes(Mode) - FileSymbolPayload.HeaderLength),
-            }
-            : options;
+            };
+        }
+
+        if (IsOfdmFm)
+        {
+            return options with
+            {
+                BlockSize = Math.Min(
+                    options.BlockSize,
+                    OfdmFmStation.MaxLinkPayloadBytes - FileSymbolPayload.HeaderLength),
+            };
+        }
+
+        return options;
     }
 
     /// <summary>The MHI serial modem this config names, or null when it is not one.</summary>
@@ -598,10 +713,46 @@ public sealed record QsoConfig
             }
             : null;
 
+    private static string CanonicalAddress(string address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            return address;
+        }
+
+        try
+        {
+            return new LinkFrame(address, LinkFrameType.Hello, 0).Source;
+        }
+        catch (ArgumentException)
+        {
+            return address.Trim();
+        }
+    }
+
+    private string? CanonicalCorrespondent()
+    {
+        if (string.IsNullOrWhiteSpace(Correspondent))
+        {
+            return null;
+        }
+
+        try
+        {
+            return new LinkFrame(
+                "QSO", LinkFrameType.Hello, 0, destination: Correspondent).Destination;
+        }
+        catch (ArgumentException)
+        {
+            return Correspondent.Trim().ToUpperInvariant();
+        }
+    }
+
     /// <summary>The station options this config asks for.</summary>
     public StationOptions ToStationOptions() => new()
     {
-        Callsign = Callsign,
+        Callsign = CanonicalAddress(Callsign),
+        Correspondent = CanonicalCorrespondent(),
         TxDelayMilliseconds = TxDelayMs,
         AudioCentreHz = ResolvedAudioCentreHz,
         RfHz = RfFrequencyHz,

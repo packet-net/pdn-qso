@@ -4,7 +4,7 @@ Binding on layout, protocol and conventions. Written 2026-08-21 from [plan.md](p
 
 ## 1. Projects
 
-- **`src/PdnQso.Link`** (class library, AGPL-3.0-or-later, net10.0): everything that is not a screen. Depends on the `pdn-soundmodem` NuGet package (0.39.0 or later) for `IModem`, `ModemCatalog`, `ModemOptions`, `FrameQuality`, `IHardwareControllable`, on `Packet.Ax25.Radio.Tait` and `M0LTE.Tait.Ccdi` for the Tait radios, and on `Packet.ModemHost` for serial MHI modems. Contains: the link frame codec, the chat ARQ, the LT fountain coder and the file transfer protocol, the perf stream and ping-pong, the frame-log writer, the station core (one modem, one device, DCD-respecting transmit queue, ident), the Tait and MHI stations, and the device factory.
+- **`src/PdnQso.Link`** (class library, AGPL-3.0-or-later, net10.0): everything that is not a screen. Depends on the `pdn-soundmodem` NuGet package (0.39.0 or later) for `IModem`, `ModemCatalog`, `ModemOptions`, `FrameQuality`, `IHardwareControllable`, and for the OFDM-FM station host, on `Packet.Ax25.Radio.Tait` and `M0LTE.Tait.Ccdi` for the Tait radios, and on `Packet.ModemHost` for serial MHI modems and OFDM-FM. Contains: the link frame codec, the chat ARQ, the LT fountain coder and the file transfer protocol, the perf stream and ping-pong, the frame-log writer, the station core (one modem, one device, DCD-respecting transmit queue, ident), the Tait, MHI and OFDM-FM stations, and the device factory.
 - **`src/PdnQso`** (console app): Terminal.Gui 2.4.x UI over `PdnQso.Link`. First-run wizard, settings dialog, one view per mode, status bar, log pane. Published self-contained for linux-x64 / linux-arm64 / linux-arm.
 - **`tests/PdnQso.Tests`**: xunit v3 + AwesomeAssertions. Hermetic: two `Station`s joined by an in-process `AudioLink` (a pair of sample queues with optional white noise at a stated SNR in a 3 kHz bandwidth, optional fractional delay, optional dropout windows) so every protocol claim is pinned without a radio. The pdn-soundmodem test project's Watterson rig is not in the package; this repo's own `AudioLink` is simpler on purpose.
 
@@ -65,9 +65,59 @@ On an `mhi:<port>[,<baud>]` device the station is a `MhiStation`
 - **Station.** Whole AX.25 frames go out as protocol 0 datagrams with the AX.25 source and destination as opaque `LinkAddress` values, and received datagrams return as raw frames with the frame quality the contract reports. Channel busy comes from `ChannelBusy`, exact transmit completion from `Transmitted`, and a dropped or closed link faults a waiting send. Frames are never sent into a busy channel: the station waits for clear, as the audio and Tait stations do.
 - **Testing.** `MhiWireTests` pin the framing, CRC, COBS, address and request encodings; `MhiStationTests` drive a fake `IPacketModem` with the virtual clock; `MhiModemTests` drive the full driver over an in-memory peer that speaks the firmware side of the protocol, including close lifetime.
 
+### 5c. OFDM-FM is a station over the embedded soundmodem channel
+
+On a radio with audio and `--mode ofdm-fm`, the station is an `OfdmFmStation`
+(`src/PdnQso.Link/OfdmFm/`) rather than a `Station` over an `IModem`. OFDM-FM is a whole station
+of its own in pdn-soundmodem: it owns channel access, names its rates in each burst, adapts them
+per peer, addresses datagrams itself and identifies in band. The host side is `OfdmFmStationHost`
+over a `SoundModemChannel` fixed at 48000 Hz, and this station talks to it through
+`Packet.ModemHost.IPacketModem`, not through the soundmodem modem catalogue.
+
+- **Audio.** The device is built by `DeviceFactory` at 48000 Hz as usual, but its channel
+  transmitter loop is driven directly: `IChannelAudioDevice.RunTransmitterAsync` wraps the
+  device's output gain and PTT lamp around `SoundModemChannel.RunTransmitterAsync`. Received
+  blocks go straight to `SoundModemChannel.ProcessReceive`. A monitor-only wrapper hides that
+  interface, so a locked-out session cannot start the loop.
+- **Frames and addressing.** Whole AX.25 UI frames still go out as protocol 0 datagrams and the
+  outer frame stays addressed to `QSO`, so Monitor, a node or the daemon's frame log sees the same
+  well-formed traffic. The link-layer datagram address is separate: a configured **Correspondent**
+  is used from the first frame, otherwise the station sends to everyone until it hears a pdn-qso
+  frame from another station and then addresses that peer unicast. Sending to everyone would
+  otherwise pin every burst to the first-contact (slowest) format.
+- **Size and identity.** The station advertises the 331-byte whole-frame ceiling of one
+  first-contact burst (`IStationFrameLimit`); `QsoConfig` cuts chat lines and file blocks to fit
+  it, and Perf validates and clamps its payload against the same limit. The licence callsign is sent to `SetIdentity` without its SSID; the
+  in-band identification time is kept under `~/.local/share/pdn-qso/ofdm-fm/`. The host
+  identifies in band, not in pdn-qso's Morse ident loop, so the Ident settings do not apply.
+  The occupied-bandwidth cap is the dialog's OFDM-FM bandwidth in kHz, 11 by default and 0 for no
+  cap. There is no audio centre: OFDM-FM places its own tones in the FM audio band.
+- **Reports.** `IStation.Modem` is null, as on Tait and MHI, so the MS110D ladder is disabled.
+  `IAirTimeSource` estimates Perf's air time from the last rate the modem reported, falling back
+  to the first-contact rate before the first burst, because the real rate is chosen per burst.
+  Received frames carry no SNR: the host's quality figure is not on the band-tracker scale.
+  `Busy` is the carrier source, the host's channel-busy indication or an open receive bracket,
+  not our own keyup, so the DCD lamp and the file receiver's quiet wait still work.
+- **Diagnostics.** The host's trace and link-state events go to `OfdmFmDiagnostics`: Flow lines
+  always reach the log pane, Detail lines are token-bucketed (12/s, burst 60) with one suppressed
+  summary line, and link states name the peer, rate each way, room per burst, knowledge and path
+  state. The library is asked for `TraceLevel.Detail`.
+- **Carrier sense.** `CarrierSenseSettings` selects audio FM squelch shape (the default for
+  OFDM-FM's 48 kHz channel, and the modem's own detectors for the catalogue modes) or a Tait
+  TM8100/TM8200 CCDI control port. `RadioCarrier` opens the port, enables PROGRESS messages, polls
+  RSSI and exposes `IChannelBusySource`/`IBusyReadingSource`; any open failure, refused/lost
+  PROGRESS, faulted link or failing RSSI falls open to the audio fallback with a logged reason and
+  a `CarrierSenseStatus.Problem`. `ICarrierSenseFeature` lets the status bar show `AUDIO` or
+  `RADIO` beside the DCD lamp, with the radio's RSSI, and main logs source changes and failures.
+- **Local listening.** `Station` and `OfdmFmStation` implement `IReceiveAudioFeature`, raising
+  received blocks only while not transmitting. F7 creates an `RxAudioMonitor` over
+  `AlsaAudioOutput("default", rate)` with a bounded ring buffer and software volume from
+  `QsoConfig.RxMonitorDb` (clamped -40 to 0 dB), muted while transmitting and stopped on station
+  change or dispose.
+
 ## 6. The UI
 
-Terminal.Gui 2.4.x. Layout: a status bar (device, mode, centre, power, PTT and DCD lamps, last SNR, correspondent); the **Monitor pane, always on screen** (every frame heard, scrolling, with callsigns, modem, SNR, offset and quality - full height when no activity is selected, a lower pane otherwise); a main pane for the active activity (Chat, File, Perf); F-keys for switching activity and for the settings dialog. Settings (all in the dialog, persisted to `~/.config/pdn-qso/config.json`): device string, callsign, modem mode, audio centre, TX delay ms, audio in/out gain, power (watts on Flex with the read-back beside it; mixer percentage on a sound card), ident interval and callsign, ARQ timeouts and retries, fountain c/delta, frame-log path. First run, with no config: a wizard that lists ALSA cards, discovers Flex radios, or takes an UberSDR host, then the callsign, then the mode.
+Terminal.Gui 2.4.x. Layout: a status bar (device, mode, centre, power, PTT and DCD lamps, last SNR, correspondent); the **Monitor pane, always on screen** (every frame heard, scrolling, with callsigns, modem, SNR, offset and quality - full height when no activity is selected, a lower pane otherwise); a main pane for the active activity (Chat, File, Perf); F-keys for switching activity and for the settings dialog. Settings (all in the dialog, persisted to `~/.config/pdn-qso/config.json`): device string, callsign, correspondent, modem mode, audio centre, RF frequency, TX delay ms, audio in/out gain, power (watts on Flex with the read-back beside it; mixer percentage on a sound card), ident interval and callsign, ARQ timeouts and retries, fountain c/delta, frame-log path, OFDM-FM's occupied-bandwidth cap in kHz (11 by default, 0 for no cap), carrier-sense source (`audio` or `tait:PORT[,BAUD[,RSSI_DBM]]`) and RX listen volume in dB. First run, with no config: a wizard that lists ALSA cards, discovers Flex radios, or takes an UberSDR host, then the callsign, then the mode.
 
 ### 6a. What phase A2 added to this list
 

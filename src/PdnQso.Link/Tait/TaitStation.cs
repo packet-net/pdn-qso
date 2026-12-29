@@ -23,7 +23,7 @@ namespace PdnQso.Link.Tait;
 /// than made up.
 /// </para>
 /// </remarks>
-public sealed class TaitStation : IStation, IAirTimeSource
+public sealed class TaitStation : IStation, IAirTimeSource, IStationFrameLimit
 {
     private readonly StationOptions _options;
     private readonly ITaitLink _link;
@@ -64,6 +64,7 @@ public sealed class TaitStation : IStation, IAirTimeSource
     /// <param name="mode">One of <see cref="TaitModes.All"/>.</param>
     /// <param name="canTransmit">False to lock the transmitter out.</param>
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
+    /// <param name="timeProvider">Clock for the station's waits; the system clock when omitted.</param>
     /// <param name="cancellationToken">Cancels the open.</param>
     /// <exception cref="ArgumentException"><paramref name="mode"/> is not a Tait mode.</exception>
     public static async Task<TaitStation> OpenAsync(
@@ -72,22 +73,23 @@ public sealed class TaitStation : IStation, IAirTimeSource
         string mode,
         bool canTransmit = true,
         FrameLogWriter? frameLog = null,
+        TimeProvider? timeProvider = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(settings);
         ITaitLink link = mode switch
         {
-            TaitModes.Ffsk => await TaitFfskLink.OpenAsync(settings, cancellationToken: cancellationToken)
+            TaitModes.Ffsk => await TaitFfskLink.OpenAsync(settings, timeProvider, cancellationToken)
                 .ConfigureAwait(false),
-            TaitModes.Sdm => await TaitSdmLink.OpenAsync(settings, cancellationToken: cancellationToken)
+            TaitModes.Sdm => await TaitSdmLink.OpenAsync(settings, timeProvider, cancellationToken)
                 .ConfigureAwait(false),
             _ => throw new ArgumentException($"'{mode}' is not a Tait mode", nameof(mode)),
         };
 
         try
         {
-            return new TaitStation(options, link, canTransmit, frameLog);
+            return new TaitStation(options, link, canTransmit, frameLog, timeProvider);
         }
         catch
         {

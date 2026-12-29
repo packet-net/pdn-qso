@@ -55,6 +55,25 @@ public class LinkFrameTests
         destination.Should().Be("QSO");
     }
 
+    [Theory]
+    [InlineData("M0LTE-+3")]
+    [InlineData("M0LTE- 3")]
+    [InlineData("M0LTE-")]
+    public void An_Ssid_With_A_Sign_Or_Space_Is_Refused(string callsign)
+    {
+        Action build = () => new LinkFrame(callsign, LinkFrameType.Hello, 0);
+        build.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void A_Callsign_Is_Canonicalised_When_It_Is_Built()
+    {
+        new LinkFrame("m0lte-0", LinkFrameType.Hello, 0).Source.Should().Be("M0LTE");
+        new LinkFrame("M0LTE-03", LinkFrameType.Hello, 0).Source.Should().Be("M0LTE-3");
+        new LinkFrame("M0LTE", LinkFrameType.Hello, 0, destination: "g0old-00").Destination
+            .Should().Be("G0OLD");
+    }
+
     [Fact]
     public void An_Ssid_Of_Zero_Is_Spelled_Without_The_Suffix()
     {

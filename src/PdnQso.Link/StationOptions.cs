@@ -17,6 +17,12 @@ public sealed record StationOptions
     public string Destination { get; init; } = LinkFrame.DefaultDestination;
 
     /// <summary>
+    /// The one station this QSO is with, or null for whoever calls. Chat filters to it and
+    /// OFDM-FM addresses its datagrams to it instead of discovering the peer from traffic.
+    /// </summary>
+    public string? Correspondent { get; init; }
+
+    /// <summary>
     /// TXDELAY: how long the transmitter is keyed before the data starts, in milliseconds.
     /// Expressed in the modulated audio by the modem, so it costs air time and nothing else.
     /// </summary>

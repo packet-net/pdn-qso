@@ -77,6 +77,22 @@ public class StatusLineTests
     }
 
     [Fact]
+    public void The_Carrier_Source_And_Radio_Rssi_Sit_Beside_The_Dcd_Lamp()
+    {
+        string line = StatusLine.Format(Working() with
+        {
+            Dcd = true,
+            CarrierSource = "RADIO",
+            CarrierRssiDbm = -78,
+        });
+
+        line.Should().StartWith("[   ] [DCD] RADIO -78 dBm ");
+        StatusLine.Format(Working() with { CarrierSource = "AUDIO" })
+            .Should().StartWith("[   ] [   ] AUDIO ");
+        StatusLine.Format(Working()).Should().StartWith("[   ] [   ] alsa:");
+    }
+
+    [Fact]
     public void Nobody_Worked_Yet_Means_No_Correspondent_On_The_Line()
     {
         StatusLine.Format(Working() with { Correspondent = null }).Should().NotContain("with");

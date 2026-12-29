@@ -1,5 +1,6 @@
 using System.Globalization;
 using PdnQso.Config;
+using PdnQso.Link.Devices;
 using Terminal.Gui.App;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
@@ -24,6 +25,59 @@ namespace PdnQso.Ui;
 /// </remarks>
 public static class SettingsDialog
 {
+    internal static int LabelWidth => 15;
+    internal static int FieldWidth => 18;
+    internal static int SecondColumn => 36;
+    internal static int RowsPerColumn => 19;
+    internal static readonly string FooterText =
+        "Blank = default. Device, mode or centre changes restart.";
+
+    internal static bool TryParseFinite(string? text, out double value)
+    {
+        if (double.TryParse(
+                text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+            && double.IsFinite(value))
+        {
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    /// <summary>Checks the fixed two-column form against the 80x24 terminal it must fit.</summary>
+    internal static bool FitsStandardTerminal(out string? problem)
+    {
+        int leftFieldEnd = 1 + LabelWidth + 1 + FieldWidth;
+        int rightFieldEnd = SecondColumn + LabelWidth + 1 + FieldWidth;
+        if (leftFieldEnd >= SecondColumn)
+        {
+            problem = $"left field ends at {leftFieldEnd}, not before column {SecondColumn}";
+            return false;
+        }
+
+        if (rightFieldEnd > 74)
+        {
+            problem = $"right field ends at {rightFieldEnd}, past the 74-column content width";
+            return false;
+        }
+
+        if (RowsPerColumn > 19)
+        {
+            problem = $"{RowsPerColumn} rows collide with the footer and buttons on 24 lines";
+            return false;
+        }
+
+        if (FooterText.Length > 74)
+        {
+            problem = $"footer is {FooterText.Length} characters, wider than the dialog";
+            return false;
+        }
+
+        problem = null;
+        return true;
+    }
+
     /// <summary>
     /// Shows the dialog over <paramref name="current"/> and returns what was saved, or null if
     /// the operator backed out.
@@ -37,7 +91,7 @@ public static class SettingsDialog
         {
             Title = "Settings",
             Width = Dim.Fill(2),
-            Height = Dim.Fill(2),
+            Height = Dim.Fill(0),
         };
 
         var fields = new Fields(dialog, current);
@@ -84,12 +138,10 @@ public static class SettingsDialog
     /// <summary>Every editable field, laid out in two columns.</summary>
     private sealed class Fields
     {
-        private const int LabelWidth = 18;
-        private const int FieldWidth = 26;
-        private const int SecondColumn = 50;
 
         private readonly TextField _device;
         private readonly TextField _callsign;
+        private readonly TextField _correspondent;
         private readonly TextField _mode;
         private readonly TextField _audioCentre;
         private readonly TextField _rfFrequency;
@@ -105,6 +157,7 @@ public static class SettingsDialog
         private readonly CheckBox _lowerSideband;
         private readonly TextField _taitFfskBaud;
         private readonly TextField _taitSdmDestination;
+        private readonly TextField _carrierSense;
 
         private readonly CheckBox _identEnabled;
         private readonly TextField _identCallsign;
@@ -123,27 +176,32 @@ public static class SettingsDialog
         private readonly TextField _uberSdrMode;
         private readonly TextField _uberSdrPassword;
         private readonly CheckBox _useMixerPower;
+        private readonly TextField _ofdmFmBandwidth;
+        private readonly TextField _rxMonitorDb;
 
         public Fields(View parent, QsoConfig config)
         {
             int left = 0;
             _device = Add(parent, 1, ref left, "Device", config.Device);
             _callsign = Add(parent, 1, ref left, "Callsign", config.Callsign);
+            _correspondent = Add(parent, 1, ref left, "Correspondent", config.Correspondent ?? "");
             _mode = Add(parent, 1, ref left, "Mode", config.Mode);
             _audioCentre = Add(parent, 1, ref left, "Audio centre Hz", Text(config.AudioCentreHz));
-            _rfFrequency = Add(parent, 1, ref left, "RF frequency Hz", Text(config.RfFrequencyHz));
+            _rfFrequency = Add(parent, 1, ref left, "RF freq Hz", Text(config.RfFrequencyHz));
             _txDelay = Add(parent, 1, ref left, "TX delay ms", Text(config.TxDelayMs));
             _inputGain = Add(parent, 1, ref left, "Audio in gain", Text(config.InputGain));
             _outputGain = Add(parent, 1, ref left, "Audio out gain", Text(config.OutputGain));
             _captureRate = Add(parent, 1, ref left, "Capture rate Hz", Text(config.CaptureRateHz));
             _power = Add(parent, 1, ref left, "Power (W or %)", Text(config.Power));
-            _pttType = Add(parent, 1, ref left, "PTT none/cm108/serial", config.PttType);
+            _pttType = Add(parent, 1, ref left, "PTT type", config.PttType);
             _pttDevice = Add(parent, 1, ref left, "PTT device", config.PttDevice ?? "");
             _pttGpio = Add(parent, 1, ref left, "PTT GPIO", Text(config.PttGpio));
-            _pttSerialLine = Add(parent, 1, ref left, "PTT line rts/dtr", config.PttSerialLine);
+            _pttSerialLine = Add(parent, 1, ref left, "PTT line", config.PttSerialLine);
             _lowerSideband = Check(parent, 1, ref left, "Lower sideband", config.LowerSideband);
             _taitFfskBaud = Add(parent, 1, ref left, "Tait FFSK baud", Text(config.TaitFfskBaud));
             _taitSdmDestination = Add(parent, 1, ref left, "Tait SDM to", config.TaitSdmDestination);
+            _carrierSense = Add(
+                parent, 1, ref left, "Carrier sense", CarrierSenseSpec.Format(config.CarrierSense));
 
             int right = 0;
             _identEnabled = Check(parent, SecondColumn, ref right, "Ident enabled", config.IdentEnabled);
@@ -159,11 +217,16 @@ public static class SettingsDialog
             _downloadDirectory = Add(
                 parent, SecondColumn, ref right, "Downloads to", config.DownloadDirectory ?? "");
             _perfCsv = Add(parent, SecondColumn, ref right, "Perf CSV path", config.PerfCsvPath ?? "");
-            _flexDax = Add(parent, SecondColumn, ref right, "Flex DAX channel", config.FlexDaxChannel);
+            _flexDax = Add(parent, SecondColumn, ref right, "Flex DAX", config.FlexDaxChannel);
             _flexAntenna = Add(parent, SecondColumn, ref right, "Flex antenna", config.FlexAntenna);
             _uberSdrMode = Add(parent, SecondColumn, ref right, "UberSDR mode", config.UberSdrMode);
-            _uberSdrPassword = Add(parent, SecondColumn, ref right, "UberSDR password", config.UberSdrPassword ?? "");
+            _uberSdrPassword = Add(parent, SecondColumn, ref right, "UberSDR pass", config.UberSdrPassword ?? "");
             _useMixerPower = Check(parent, SecondColumn, ref right, "Mixer as power", config.UseMixerPower);
+            _ofdmFmBandwidth = Add(
+                parent, SecondColumn, ref right, "OFDM-FM cap",
+                Text(config.OfdmFmBandwidthKhz));
+            _rxMonitorDb = Add(
+                parent, SecondColumn, ref right, "RX listen dB", Text(config.RxMonitorDb));
 
             parent.Add(new Label
             {
@@ -171,7 +234,7 @@ public static class SettingsDialog
                 Y = Pos.AnchorEnd(2),
                 Width = Dim.Fill(2),
                 Height = 1,
-                Text = "Blank means the default. Changing the device, mode or centre restarts the station.",
+                Text = FooterText,
             });
         }
 
@@ -189,6 +252,7 @@ public static class SettingsDialog
             {
                 Device = _device.Text.Trim(),
                 Callsign = _callsign.Text.Trim().ToUpperInvariant(),
+                Correspondent = Empty(_correspondent)?.ToUpperInvariant(),
                 Mode = _mode.Text.Trim(),
                 AudioCentreHz = OptionalDouble(_audioCentre, "Audio centre", badNumbers),
                 RfFrequencyHz = OptionalDouble(_rfFrequency, "RF frequency", badNumbers),
@@ -201,6 +265,8 @@ public static class SettingsDialog
                 PttDevice = Empty(_pttDevice),
                 PttGpio = Integer(_pttGpio, "PTT GPIO", current.PttGpio, badNumbers),
                 PttSerialLine = _pttSerialLine.Text.Trim().ToLowerInvariant(),
+                CarrierSense = current.CarrierSense,
+                RxMonitorDb = Double(_rxMonitorDb, "RX listen dB", current.RxMonitorDb, badNumbers),
                 LowerSideband = _lowerSideband.Value == CheckState.Checked,
                 TaitFfskBaud = Integer(_taitFfskBaud, "Tait FFSK baud", current.TaitFfskBaud, badNumbers),
                 TaitSdmDestination = _taitSdmDestination.Text.Trim().ToUpperInvariant() is { Length: > 0 } sdmTo
@@ -224,6 +290,8 @@ public static class SettingsDialog
                 UberSdrMode = _uberSdrMode.Text.Trim(),
                 UberSdrPassword = Empty(_uberSdrPassword),
                 UseMixerPower = _useMixerPower.Value == CheckState.Checked,
+                OfdmFmBandwidthKhz = Integer(
+                    _ofdmFmBandwidth, "OFDM-FM bandwidth", current.OfdmFmBandwidthKhz, badNumbers),
             };
 
             if (badNumbers.Count > 0)
@@ -232,6 +300,13 @@ public static class SettingsDialog
                 return false;
             }
 
+            if (!CarrierSenseSpec.TryParse(_carrierSense.Text, out CarrierSenseSettings carrierSense, out string? csError))
+            {
+                problem = csError;
+                return false;
+            }
+
+            candidate = candidate with { CarrierSense = carrierSense };
             IReadOnlyList<string> problems = candidate.Validate();
             if (problems.Count > 0)
             {
@@ -301,7 +376,7 @@ public static class SettingsDialog
                 return null;
             }
 
-            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            if (TryParseFinite(text, out double value))
             {
                 return value;
             }
@@ -313,7 +388,7 @@ public static class SettingsDialog
         private static double Double(TextField field, string name, double fallback, List<string> bad)
         {
             string text = field.Text.Trim();
-            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            if (TryParseFinite(text, out double value))
             {
                 return value;
             }

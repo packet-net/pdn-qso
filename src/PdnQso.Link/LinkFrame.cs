@@ -237,7 +237,7 @@ public sealed class LinkFrame
         ReadOnlySpan<char> call = dash < 0 ? trimmed : trimmed.AsSpan(0, dash);
         int ssid = 0;
         if (dash >= 0 && !int.TryParse(
-                trimmed.AsSpan(dash + 1), System.Globalization.NumberStyles.Integer,
+                trimmed.AsSpan(dash + 1), System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out ssid))
         {
             throw new ArgumentException($"'{address}' is not CALL or CALL-SSID (SSID 0-15)", parameter);
@@ -258,6 +258,11 @@ public sealed class LinkFrame
             }
         }
 
-        return trimmed;
+        // AX.25 wire addresses have no way to spell SSID 0 or a leading zero; canonicalise here
+        // so the same station gets one string, one LinkAddress and one peer identity everywhere.
+        return ssid == 0
+            ? new string(call)
+            : string.Create(
+                System.Globalization.CultureInfo.InvariantCulture, $"{call}-{ssid}");
     }
 }

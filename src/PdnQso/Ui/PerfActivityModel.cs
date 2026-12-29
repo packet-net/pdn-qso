@@ -93,9 +93,29 @@ public sealed class PerfActivityModel
         Latest = report;
     }
 
-    /// <summary>Everything wrong with the parameters, in lines an operator can act on.</summary>
-    public IReadOnlyList<string> Validate()
+    /// <summary>
+    /// Lowers <see cref="PayloadSize"/> to <paramref name="maxPayloadBytes"/> when the station's
+    /// frame cannot carry the current value, clamped to the protocol minimum.
+    /// </summary>
+    /// <returns>True when the payload was changed.</returns>
+    public bool FitPayloadTo(int maxPayloadBytes)
     {
+        int allowed = Math.Max(MinimumPayloadSize, maxPayloadBytes);
+        if (PayloadSize <= allowed)
+        {
+            return false;
+        }
+
+        PayloadSize = allowed;
+        return true;
+    }
+
+    /// <summary>Everything wrong with the parameters, in lines an operator can act on.</summary>
+    /// <param name="maxPayloadBytes">The largest payload the station's frame can carry, or null
+    /// for the link protocol's own ceiling.</param>
+    public IReadOnlyList<string> Validate(int? maxPayloadBytes = null)
+    {
+        int maxPayload = maxPayloadBytes ?? MaximumPayloadSize;
         var problems = new List<string>();
         if (FrameCount < 1)
         {
@@ -109,9 +129,9 @@ public sealed class PerfActivityModel
                 + "that is the floor.");
         }
 
-        if (PayloadSize > MaximumPayloadSize)
+        if (PayloadSize > maxPayload)
         {
-            problems.Add($"Payload: {MaximumPayloadSize} bytes is all one link frame carries.");
+            problems.Add($"Payload: {maxPayload} bytes is all one link frame carries.");
         }
 
         if (GapMilliseconds < 0)

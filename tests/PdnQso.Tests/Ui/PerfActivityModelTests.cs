@@ -232,6 +232,131 @@ public class PerfActivityModelTests : IDisposable
     }
 
     [Fact]
+    public void A_Station_Frame_Limit_Can_Lower_The_Payload_Ceiling()
+    {
+        new PerfActivityModel { PayloadSize = 325 }.Validate(maxPayloadBytes: 324)
+            .Should().ContainSingle().Which.Should().Contain("324");
+        new PerfActivityModel { PayloadSize = 324 }.Validate(maxPayloadBytes: 324).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_Frame_Limited_Station_Lowers_The_Default_Payload_To_Fit()
+    {
+        var model = new PerfActivityModel();
+
+        model.FitPayloadTo(107).Should().BeTrue();
+        model.PayloadSize.Should().Be(107);
+        model.Validate(107).Should().BeEmpty();
+
+        model.PayloadSize = 64;
+        model.FitPayloadTo(107).Should().BeFalse("a payload that already fits is left alone");
+        model.PayloadSize.Should().Be(64);
+    }
+
+    [Fact]
+    public void The_Perf_Pane_Reads_A_Stations_Frame_Limit()
+    {
+        PerfActivity.MaxPayloadBytes(new FrameLimitedStation(125)).Should().Be(107);
+        PerfActivity.MaxPayloadBytes(new UnlimitedStation()).Should()
+            .Be(PerfActivityModel.MaximumPayloadSize);
+    }
+
+    private sealed class FrameLimitedStation(int maxFrameBytes) : IStation, IStationFrameLimit
+    {
+        public string Callsign => "M0LTE";
+        public string Mode => "test";
+        public string DeviceName => "test";
+        public bool CanTransmit => false;
+        public bool Busy => false;
+        public bool Transmitting => false;
+        public PdnQso.Link.Devices.IPowerControl Power =>
+            PdnQso.Link.Devices.NoPowerControl.Instance;
+        public Packet.SoundModem.Modems.IModem? Modem => null;
+        public int MaxFrameBytes => maxFrameBytes;
+        public event Action<LinkFrame, Packet.SoundModem.Modems.FrameQuality>? FrameReceived
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<byte[], Packet.SoundModem.Modems.FrameQuality>? RawFrameReceived
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<LinkFrame?, byte[]>? FrameTransmitted
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public Task SendAsync(LinkFrame frame, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task SendRawAsync(
+            ReadOnlyMemory<byte> ax25Frame, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public LinkFrame Frame(
+            LinkFrameType type, byte session, ReadOnlySpan<byte> payload = default) =>
+            new("M0LTE", type, session, payload);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class UnlimitedStation : IStation
+    {
+        public string Callsign => "M0LTE";
+        public string Mode => "test";
+        public string DeviceName => "test";
+        public bool CanTransmit => false;
+        public bool Busy => false;
+        public bool Transmitting => false;
+        public PdnQso.Link.Devices.IPowerControl Power =>
+            PdnQso.Link.Devices.NoPowerControl.Instance;
+        public Packet.SoundModem.Modems.IModem? Modem => null;
+        public event Action<LinkFrame, Packet.SoundModem.Modems.FrameQuality>? FrameReceived
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<byte[], Packet.SoundModem.Modems.FrameQuality>? RawFrameReceived
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<LinkFrame?, byte[]>? FrameTransmitted
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public Task SendAsync(LinkFrame frame, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task SendRawAsync(
+            ReadOnlyMemory<byte> ax25Frame, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public LinkFrame Frame(
+            LinkFrameType type, byte session, ReadOnlySpan<byte> payload = default) =>
+            new("M0LTE", type, session, payload);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
     public void The_Parameters_Reach_The_Run_Options()
     {
         var model = new PerfActivityModel { FrameCount = 30, PayloadSize = 64, GapMilliseconds = 250 };

@@ -49,7 +49,13 @@ public class QsoConfigTests : IDisposable
     public void A_Saved_Config_Comes_Back_Exactly()
     {
         string path = Path_("config.json");
-        QsoConfig written = Good() with { FrameLogPath = "/tmp/frames.db", IdentCallsign = "M0LTE" };
+        QsoConfig written = Good() with
+        {
+            FrameLogPath = "/tmp/frames.db",
+            IdentCallsign = "M0LTE",
+            Correspondent = "G0OLD-3",
+            OfdmFmBandwidthKhz = 16,
+        };
 
         written.Save(path);
         QsoConfig? read = QsoConfig.Load(path);
@@ -176,6 +182,43 @@ public class QsoConfigTests : IDisposable
     {
         (Good() with { PttDevice = null }).Validate()
             .Should().ContainSingle().Which.Should().Contain("/dev/hidraw0");
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Non_Finite_Numbers_Are_Refused_In_Every_Floating_Setting(double bad)
+    {
+        (Good() with { RfFrequencyHz = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("RF frequency:", StringComparison.Ordinal));
+        (Good() with { AudioCentreHz = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Audio centre:", StringComparison.Ordinal));
+        (Good() with { InputGain = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { OutputGain = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { Power = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Power:", StringComparison.Ordinal));
+        (Good() with { IdentWpm = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Ident speed:", StringComparison.Ordinal));
+        (Good() with { FountainC = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Fountain:", StringComparison.Ordinal));
+        (Good() with { FountainDelta = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Fountain:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_Gain_Too_Large_For_Single_Precision_Is_Refused()
+    {
+        (Good() with { InputGain = 1e300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { OutputGain = 1e300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { InputGain = 1e-300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { OutputGain = 1e-300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -324,6 +367,8 @@ public class QsoConfigTests : IDisposable
         read.DownloadDirectory.Should().BeNull();
         read.ResolvedDownloadDirectory.Should().Be(QsoConfig.DefaultDownloadDirectory);
         read.PerfCsvPath.Should().BeNull();
+        read.OfdmFmBandwidthKhz.Should().Be(11);
+        read.Correspondent.Should().BeNull();
     }
 
     private static QsoConfig MhiDevice(string mode = "qpsk600") => new()

@@ -15,7 +15,7 @@ namespace PdnQso.Link.Mhi;
 /// <see cref="IModem"/>, so <see cref="Modem"/> is null and Perf uses
 /// <see cref="EstimateAirTime"/>.
 /// </remarks>
-public sealed class MhiStation : IStation, IAirTimeSource
+public sealed class MhiStation : IStation, IAirTimeSource, IStationFrameLimit
 {
     private readonly StationOptions _options;
     private readonly IPacketModem _modem;
@@ -73,32 +73,37 @@ public sealed class MhiStation : IStation, IAirTimeSource
     /// <param name="settings">Serial port and rate.</param>
     /// <param name="canTransmit">False to lock the transmitter out.</param>
     /// <param name="frameLog">Where to record every frame; null for no log.</param>
+    /// <param name="timeProvider">Clock for the station's waits; the system clock when omitted.</param>
     /// <param name="cancellationToken">Cancels the open before the port is touched.</param>
     public static async Task<MhiStation> OpenAsync(
         StationOptions options, string mode, MhiSettings settings, bool canTransmit = true,
-        FrameLogWriter? frameLog = null, CancellationToken cancellationToken = default)
+        FrameLogWriter? frameLog = null, TimeProvider? timeProvider = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(mode);
         ArgumentNullException.ThrowIfNull(settings);
         MhiModem modem = await MhiModem
-            .OpenAsync(settings.PortName, settings.BaudRate, cancellationToken: cancellationToken)
+            .OpenAsync(
+                settings.PortName, settings.BaudRate, timeProvider, cancellationToken)
             .ConfigureAwait(false);
         try
         {
-            IdentityResult identity = modem.SetIdentity(options.Callsign);
+            string identityCall = new LinkFrame(
+                options.Callsign, LinkFrameType.Hello, 0).Source;
+            IdentityResult identity = modem.SetIdentity(identityCall);
             if (identity != IdentityResult.Accepted)
             {
                 throw new InvalidOperationException(
                     identity == IdentityResult.Different
                         ? $"the modem at {settings.PortName} is already set to another callsign; "
                           + "use that callsign or reset the board"
-                        : $"'{options.Callsign}' is not a valid MHI identity");
+                        : $"'{identityCall}' is not a valid MHI identity");
             }
 
             return new MhiStation(
                 options, modem, mode, $"mhi:{settings.PortName}", canTransmit, frameLog,
-                maxFrameBytes: modem.MaxDatagramBytes, bitRateBps: modem.BitRateBps);
+                timeProvider, maxFrameBytes: modem.MaxDatagramBytes, bitRateBps: modem.BitRateBps);
         }
         catch
         {

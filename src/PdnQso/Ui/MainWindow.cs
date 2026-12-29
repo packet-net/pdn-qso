@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using M0LTE.Radio.Audio;
+using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems;
 using PdnQso.Config;
 using PdnQso.Link;
+using PdnQso.Link.Audio;
 using PdnQso.Link.Devices;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
@@ -37,6 +40,7 @@ public sealed class MainWindow : Window
     public const int LogHistory = 500;
 
     private const int LogPaneHeight = 6;
+    private static readonly TimeSpan RxMonitorCloseGrace = TimeSpan.FromSeconds(5);
 
     private readonly IApplication _app;
     private readonly StationHost _host;
@@ -61,6 +65,15 @@ public sealed class MainWindow : Window
     private double? _lastSnrDb;
     private string? _correspondent;
     private string _power = "";
+    private string? _carrierSource;
+    private double? _carrierRssiDbm;
+    private string? _lastCarrierState;
+    private RxAudioMonitor? _rxMonitor;
+    private IStation? _rxMonitorStation;
+    private Action<ReadOnlyMemory<float>>? _rxAudioHandler;
+    private Action<bool>? _rxTransmitHandler;
+    private Task? _rxMonitorClosing;
+    private DateTimeOffset _rxMonitorClosingSince;
     private bool _modal;
     private object? _refresh;
 
@@ -171,8 +184,8 @@ public sealed class MainWindow : Window
         Add(_status, _monitorPane, _activityPane, _logPane, _keys);
     }
 
-    private static string KeyHints() =>
-        "F1 Chat  F2 File  F3 Perf  F4 Monitor  F5 Settings  F6 Text/Hex  Ctrl+Q Quit";
+    internal static string KeyHints() =>
+        "F1 Chat F2 File F3 Perf F4 Monitor F5 Settings F6 Hex F7 Listen Ctrl+Q";
 
     /// <summary>Switches the activity pane, or gives Monitor the whole screen with null.</summary>
     public void ShowActivity(IActivityView? activity)
@@ -227,6 +240,12 @@ public sealed class MainWindow : Window
 
     private void AttachStation(IStation station)
     {
+        StopRxMonitor();
+        if (_rxMonitorClosing is { IsCompleted: true })
+        {
+            _rxMonitorClosing = null;
+        }
+
         if (_station is not null)
         {
             _station.RawFrameReceived -= OnRawFrame;
@@ -240,7 +259,11 @@ public sealed class MainWindow : Window
         station.FrameTransmitted += OnTransmittedFrame;
         _correspondent = null;
         _lastSnrDb = null;
+        _carrierSource = null;
+        _carrierRssiDbm = null;
+        _lastCarrierState = null;
         _activity?.Attach(station);
+        RefreshCarrierSense(announce: true);
         RefreshStatus();
     }
 
@@ -330,6 +353,8 @@ public sealed class MainWindow : Window
 
     private bool OnTick()
     {
+        _rxMonitor?.SetMuted(_station?.Transmitting ?? true);
+        RefreshCarrierSense(announce: false);
         RefreshStatus();
         _ = ReadPowerAsync();
         return true;
@@ -369,7 +394,176 @@ public sealed class MainWindow : Window
             _station?.Busy ?? false,
             _lastSnrDb,
             _correspondent,
-            _host.MonitorOnly));
+            _host.MonitorOnly,
+            _carrierSource,
+            _carrierRssiDbm));
+    }
+
+    private void RefreshCarrierSense(bool announce)
+    {
+        if (_station is not ICarrierSenseFeature feature)
+        {
+            _carrierSource = null;
+            _carrierRssiDbm = null;
+            return;
+        }
+
+        CarrierSenseStatus status = feature.CarrierSense;
+        _carrierSource = status.Source switch
+        {
+            CarrierSenseSource.Radio => "RADIO",
+            CarrierSenseSource.Audio => "AUDIO",
+            _ => "NONE",
+        };
+        _carrierRssiDbm = status.RssiDbm;
+        string state = $"{(int)status.Source}|{status.Problem}|{(status.LinkDown ? "down" : "")}";
+        if (!announce && string.Equals(state, _lastCarrierState, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastCarrierState = state;
+        var line = new System.Text.StringBuilder("carrier sense: ");
+        line.Append(status.Description);
+        if (status.RssiDbm is double rssi)
+        {
+            line.Append(string.Create(
+                System.Globalization.CultureInfo.InvariantCulture, $", rssi {rssi:0} dBm"));
+        }
+
+        string? reason = status.Problem ?? (status.LinkDown ? "link down" : null);
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            line.Append(" - ").Append(reason);
+        }
+
+        WriteLog(line.ToString());
+    }
+
+    private void ToggleRxMonitor()
+    {
+        if (_rxMonitor is not null)
+        {
+            StopRxMonitor();
+            WriteLog("rx monitor: off");
+            return;
+        }
+
+        if (_station is not IReceiveAudioFeature feature)
+        {
+            WriteLog("rx monitor: this station does not offer received audio");
+            return;
+        }
+
+        if (_rxMonitorClosing is { } closing)
+        {
+            if (closing.IsCompleted)
+            {
+                _rxMonitorClosing = null;
+            }
+            else if (DateTimeOffset.UtcNow - _rxMonitorClosingSince < RxMonitorCloseGrace)
+            {
+                WriteLog("rx monitor: previous output is still closing");
+                return;
+            }
+            else
+            {
+                _rxMonitorClosing = null;
+                WriteLog("rx monitor: previous output did not close; opening a new one");
+            }
+        }
+
+        IStation station = _station;
+        IAudioOutput? output = null;
+        RxAudioMonitor? owner = null;
+        try
+        {
+            output = new AlsaAudioOutput("default", feature.ReceiveAudioRate);
+            RxAudioMonitor created = new(
+                output,
+                feature.ReceiveAudioRate,
+                ex =>
+                {
+                    RxAudioMonitor? failed = owner;
+                    _app.Invoke(() => OnRxMonitorFaulted(failed, ex));
+                });
+            output = null;
+            owner = created;
+            created.VolumeDb = _host.Config.RxMonitorDb;
+            created.SetMuted(station.Transmitting);
+            Action<ReadOnlyMemory<float>> audioHandler = samples => created.Write(samples.Span);
+            Action<bool> transmitHandler = keyed => created.SetMuted(keyed);
+            _rxMonitor = created;
+            _rxMonitorStation = station;
+            _rxAudioHandler = audioHandler;
+            _rxTransmitHandler = transmitHandler;
+            feature.ReceiveAudio += audioHandler;
+            feature.TransmittingChanged += transmitHandler;
+            WriteLog("rx monitor: listening on the default output");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            if (_rxMonitor is not null)
+            {
+                StopRxMonitor();
+            }
+            else
+            {
+                owner?.Dispose();
+            }
+
+            (output as IDisposable)?.Dispose();
+            WriteLog($"rx monitor: could not start - {e.Message}");
+        }
+    }
+
+    private void OnRxMonitorFaulted(RxAudioMonitor? failed, Exception error)
+    {
+        if (failed is null || !ReferenceEquals(_rxMonitor, failed))
+        {
+            return;
+        }
+
+        StopRxMonitor();
+        WriteLog($"rx monitor stopped: {error.Message}");
+    }
+
+    private void StopRxMonitor()
+    {
+        RxAudioMonitor? monitor = _rxMonitor;
+        IStation? station = _rxMonitorStation;
+        Action<ReadOnlyMemory<float>>? audioHandler = _rxAudioHandler;
+        Action<bool>? transmitHandler = _rxTransmitHandler;
+        _rxMonitor = null;
+        _rxMonitorStation = null;
+        _rxAudioHandler = null;
+        _rxTransmitHandler = null;
+        if (station is IReceiveAudioFeature feature)
+        {
+            if (audioHandler is not null)
+            {
+                feature.ReceiveAudio -= audioHandler;
+            }
+
+            if (transmitHandler is not null)
+            {
+                feature.TransmittingChanged -= transmitHandler;
+            }
+        }
+
+        if (monitor is not null)
+        {
+            monitor.Dispose();
+            if (monitor.Closed.IsCompleted)
+            {
+                _rxMonitorClosing = null;
+            }
+            else
+            {
+                _rxMonitorClosing = monitor.Closed;
+                _rxMonitorClosingSince = DateTimeOffset.UtcNow;
+            }
+        }
     }
 
     private void OnGlobalKey(object? sender, Key key)
@@ -409,6 +603,12 @@ public sealed class MainWindow : Window
         {
             _payloadView = _payloadView == PayloadView.Text ? PayloadView.Hex : PayloadView.Text;
             RerenderMonitor();
+            key.Handled = true;
+        }
+
+        if (key == Key.F7)
+        {
+            ToggleRxMonitor();
             key.Handled = true;
         }
     }
@@ -472,6 +672,8 @@ public sealed class MainWindow : Window
 
             _host.Log -= OnLog;
             _host.StationChanged -= OnStationChanged;
+            StopRxMonitor();
+            _rxMonitorClosing = null;
             if (_station is not null)
             {
                 _station.RawFrameReceived -= OnRawFrame;

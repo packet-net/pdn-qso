@@ -14,6 +14,8 @@ namespace PdnQso.Ui;
 /// <param name="LastSnrDb">The SNR of the last frame heard, or null before there is one.</param>
 /// <param name="Correspondent">Who we are working, or null before anyone has said hello.</param>
 /// <param name="MonitorOnly">True when the transmitter is locked out for this session.</param>
+/// <param name="CarrierSource">The active carrier source label (<c>AUDIO</c> or <c>RADIO</c>), or null to omit it.</param>
+/// <param name="CarrierRssiDbm">The radio's latest RSSI in dBm, when a radio reports one.</param>
 public readonly record struct StatusSnapshot(
     string Device,
     string Mode,
@@ -24,7 +26,9 @@ public readonly record struct StatusSnapshot(
     bool Dcd,
     double? LastSnrDb,
     string? Correspondent,
-    bool MonitorOnly);
+    bool MonitorOnly,
+    string? CarrierSource = null,
+    double? CarrierRssiDbm = null);
 
 /// <summary>
 /// The status bar of design.md section 6, as a pure function: device, mode, centre, power with
@@ -45,6 +49,15 @@ public static class StatusLine
         line.Append(status.MonitorOnly ? "[MONITOR] " : "");
         line.Append(status.Ptt ? "[TX ] " : "[   ] ");
         line.Append(status.Dcd ? "[DCD] " : "[   ] ");
+        if (!string.IsNullOrWhiteSpace(status.CarrierSource))
+        {
+            line.Append(status.CarrierSource).Append(' ');
+            if (status.CarrierRssiDbm is double rssi)
+            {
+                line.Append(string.Create(CultureInfo.InvariantCulture, $"{rssi:0} dBm "));
+            }
+        }
+
         line.Append(status.Device).Append("  ");
         line.Append(status.Mode);
 

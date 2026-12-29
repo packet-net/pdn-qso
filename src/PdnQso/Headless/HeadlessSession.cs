@@ -177,10 +177,41 @@ public sealed class HeadlessSession
 
     private async Task<int> ChatAsync(HeadlessCommand command, CancellationToken cancellationToken)
     {
-        await using var chat = new ChatSession(_station, _config.ToChatOptions(), _time);
+        ChatOptions options = _config.ToChatOptions();
+        string text = ChatPayload.Sanitise(command.Text ?? "");
+        int bytes = System.Text.Encoding.UTF8.GetByteCount(text);
+        if (text.Length == 0)
+        {
+            Say("chat: an empty line is not a message");
+            return 2;
+        }
+
+        if (bytes > options.MaxTextBytes)
+        {
+            Say($"chat: the line is {bytes} bytes and {_station.Mode} allows {options.MaxTextBytes} per line");
+            return 2;
+        }
+
+        if (!_station.CanTransmit)
+        {
+            Say($"chat: {_station.Mode} is receive only on {_station.DeviceName}");
+            return 2;
+        }
+
+        await using var chat = new ChatSession(_station, options, _time);
         Chat = chat;
         chat.Start();
-        ChatDelivery delivery = await chat.SendAsync(command.Text ?? "", cancellationToken).ConfigureAwait(false);
+        ChatDelivery delivery;
+        try
+        {
+            delivery = await chat.SendAsync(text, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        {
+            Say($"chat: {e.Message}");
+            return 2;
+        }
+
         Say(delivery.IsDelivered
             ? string.Create(
                 CultureInfo.InvariantCulture,
@@ -192,6 +223,20 @@ public sealed class HeadlessSession
     private async Task<int> StreamAsync(HeadlessCommand command, CancellationToken cancellationToken)
     {
         int payload = command.PayloadBytes ?? DefaultStreamPayload();
+        const int MinPayload = 8;
+        if (payload < MinPayload)
+        {
+            Say($"stream: payload {payload} bytes is shorter than the {MinPayload}-byte sequence and timestamp header");
+            return 2;
+        }
+
+        int maxPayload = MaxStreamPayload();
+        if (payload > maxPayload)
+        {
+            Say($"stream: payload {payload} bytes is more than {_station.Mode} carries ({maxPayload})");
+            return 2;
+        }
+
         var options = new PerfStreamOptions
         {
             FrameCount = command.Count,
@@ -219,8 +264,12 @@ public sealed class HeadlessSession
     }
 
     /// <summary>128 bytes, or as much as one frame of the mode carries if that is less.</summary>
-    private int DefaultStreamPayload() =>
-        TaitModes.IsTait(_config.Mode) ? Math.Min(128, TaitModes.MaxPayloadBytes(_config.Mode)) : 128;
+    private int DefaultStreamPayload() => Math.Min(128, MaxStreamPayload());
+
+    private int MaxStreamPayload() =>
+        _station is IStationFrameLimit limited
+            ? limited.MaxFrameBytes - LinkFrame.HeaderLength - LinkFrame.InfoHeaderLength
+            : PdnQso.Link.Transfer.LinkCapacity.MaxPayloadBytes;
 
     private async Task HoldAsync(TimeSpan? runFor, CancellationToken cancellationToken)
     {

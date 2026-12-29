@@ -107,6 +107,10 @@ public sealed class PerfActivity : IActivityView
         Drop();
         _station = station;
         _model.Clear();
+        if (_model.FitPayloadTo(MaxPayloadBytes(station)))
+        {
+            _payload.Text = _model.PayloadSize.ToString(CultureInfo.InvariantCulture);
+        }
 
         var stop = new CancellationTokenSource();
         _stop = stop;
@@ -128,7 +132,8 @@ public sealed class PerfActivity : IActivityView
             return false;
         }
 
-        IReadOnlyList<string> problems = _model.Validate();
+        int maxPayload = MaxPayloadBytes(station);
+        IReadOnlyList<string> problems = _model.Validate(maxPayload);
         if (problems.Count > 0)
         {
             foreach (string problem in problems)
@@ -211,6 +216,11 @@ public sealed class PerfActivity : IActivityView
 
         return true;
     }
+
+    internal static int MaxPayloadBytes(IStation station) =>
+        station is IStationFrameLimit limited
+            ? limited.MaxFrameBytes - LinkFrame.HeaderLength - LinkFrame.InfoHeaderLength
+            : PerfActivityModel.MaximumPayloadSize;
 
     /// <summary>Writes the latest report to the CSV and the text summary to the log.</summary>
     /// <returns>False when nothing has been measured yet.</returns>

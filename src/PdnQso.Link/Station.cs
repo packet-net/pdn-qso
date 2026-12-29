@@ -1,3 +1,4 @@
+using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Modems;
 using PdnQso.Link.Audio;
 using PdnQso.Link.Devices;
@@ -26,7 +27,7 @@ namespace PdnQso.Link;
 /// about them: it moves frames.
 /// </para>
 /// </remarks>
-public sealed class Station : IStation
+public sealed class Station : IStation, ICarrierSenseFeature, IReceiveAudioFeature
 {
     private readonly StationOptions _options;
     private readonly IAudioDevice _device;
@@ -34,6 +35,8 @@ public sealed class Station : IStation
     private readonly IBusyGate _busy;
     private readonly FrameLogWriter? _frameLog;
     private readonly TimeProvider _time;
+    private readonly CarrierSenseSettings _carrierSenseSettings;
+    private readonly RadioCarrier? _radioCarrier;
     private readonly SemaphoreSlim _transmit = new(1, 1);
     private bool _started;
     private bool _disposed;
@@ -54,6 +57,9 @@ public sealed class Station : IStation
     /// <param name="dspRateHz">The sample rate the modem was built for, when the caller knows it
     /// (<see cref="Create"/> always does); a modem's reported mode name is not always a
     /// catalogue key, so this is the authoritative figure for the rate check.</param>
+    /// <param name="carrierSense">Where carrier sense comes from: the modem's detectors, or a
+    /// Tait radio's CCDI control port with the modem as its audio fallback.</param>
+    /// <param name="log">Where radio carrier-sense notices go.</param>
     public Station(
         StationOptions options,
         IAudioDevice device,
@@ -61,7 +67,9 @@ public sealed class Station : IStation
         IBusyGate? busy = null,
         FrameLogWriter? frameLog = null,
         TimeProvider? timeProvider = null,
-        int? dspRateHz = null)
+        int? dspRateHz = null,
+        CarrierSenseSettings? carrierSense = null,
+        Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(device);
@@ -85,13 +93,29 @@ public sealed class Station : IStation
         _options = options;
         _device = device;
         _modem = modem;
-        _busy = busy ?? new ModemBusyGate(modem);
         _frameLog = frameLog;
         _time = timeProvider ?? TimeProvider.System;
 
         // Validated here rather than at the first send, so a bad callsign is a start-up error
-        // and not a surprise thirty minutes into a QSO.
+        // and not a surprise thirty minutes into a QSO. Before the radio is opened, so a
+        // constructor failure cannot leave a carrier loop and serial port running.
         Callsign = new LinkFrame(options.Callsign, LinkFrameType.Hello, 0).Source;
+
+        _carrierSenseSettings = carrierSense ?? new CarrierSenseSettings();
+        RadioCarrier? radioCarrier = null;
+        if (_carrierSenseSettings.Kind == CarrierSenseKind.TaitCcdi
+            && !string.IsNullOrWhiteSpace(_carrierSenseSettings.TaitPort))
+        {
+            radioCarrier = RadioCarrier.Open(
+                _carrierSenseSettings, line => log?.Invoke(line),
+                new ModemCarrierSource(modem), _time);
+        }
+
+        _radioCarrier = radioCarrier;
+        IBusyGate modemGate = new ModemBusyGate(modem);
+        _busy = busy ?? (radioCarrier is not null
+            ? new RadioBusyGate(radioCarrier, modemGate)
+            : modemGate);
     }
 
     /// <summary>
@@ -103,17 +127,23 @@ public sealed class Station : IStation
     /// <param name="modemOptions">Per-mode modem knobs (audio centre, plain-IL2P tolerance).</param>
     /// <param name="frameLog">Where to record every frame heard and sent; null for no log.</param>
     /// <param name="timeProvider">Wall clock, for the busy wait.</param>
+    /// <param name="carrierSense">Where carrier sense comes from; audio/modem when omitted.</param>
+    /// <param name="log">Where radio carrier-sense notices go.</param>
     public static Station Create(
         StationOptions options,
         IAudioDevice device,
         string mode,
         ModemOptions modemOptions = default,
         FrameLogWriter? frameLog = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        CarrierSenseSettings? carrierSense = null,
+        Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         IModem modem = ModemCatalog.Create(mode, device.SampleRate, _ => { }, modemOptions);
-        return new Station(options, device, modem, busy: null, frameLog, timeProvider, ModemCatalog.DspRateFor(mode));
+        return new Station(
+            options, device, modem, busy: null, frameLog, timeProvider, ModemCatalog.DspRateFor(mode),
+            carrierSense, log);
     }
 
     /// <inheritdoc />
@@ -141,6 +171,58 @@ public sealed class Station : IStation
     public IModem Modem => _modem;
 
     /// <inheritdoc />
+    public CarrierSenseStatus CarrierSense
+    {
+        get
+        {
+            BusyReading? reading = _radioCarrier?.BusyReading;
+            if (_radioCarrier is { Opened: true } radio)
+            {
+                if (radio.RadioBusy is not null)
+                {
+                    return new CarrierSenseStatus(
+                        CarrierSenseSource.Radio, radio.Description, radio.LastRssiDbm,
+                        reading?.LevelDb, reading?.ThresholdDb, radio.LinkDown, radio.Problem);
+                }
+
+                return new CarrierSenseStatus(
+                    CarrierSenseSource.Audio,
+                    "modem carrier detect and in-band energy",
+                    radio.LastRssiDbm,
+                    reading?.LevelDb,
+                    reading?.ThresholdDb,
+                    radio.LinkDown,
+                    radio.Problem ?? $"{radio.Port}: waiting for the radio's first carrier report; using audio");
+            }
+
+            string? problem = null;
+            if (_carrierSenseSettings.Kind == CarrierSenseKind.TaitCcdi)
+            {
+                problem = _radioCarrier is { } failed
+                    ? $"{failed.Description} unavailable ({failed.Error}); using audio"
+                    : "Tait CCDI selected but no control port is set; using audio";
+            }
+
+            return new CarrierSenseStatus(
+                CarrierSenseSource.Audio,
+                "modem carrier detect and in-band energy",
+                DetectorLevelDb: reading?.LevelDb,
+                DetectorThresholdDb: reading?.ThresholdDb,
+                LinkDown: _radioCarrier is { } down && down.LinkDown,
+                Problem: problem);
+        }
+    }
+
+    /// <inheritdoc />
+    public int ReceiveAudioRate => _device.SampleRate;
+
+    /// <inheritdoc />
+    public event Action<ReadOnlyMemory<float>>? ReceiveAudio;
+
+    /// <inheritdoc />
+    public event Action<bool>? TransmittingChanged;
+
+    /// <inheritdoc />
     public event Action<LinkFrame, FrameQuality>? FrameReceived;
 
     /// <inheritdoc />
@@ -160,6 +242,7 @@ public sealed class Station : IStation
 
         _started = true;
         _device.SamplesReceived += OnSamples;
+        _device.PttChanged += OnDevicePttChanged;
         _modem.FrameDecoded += OnFrameDecoded;
         _device.Start();
     }
@@ -239,10 +322,22 @@ public sealed class Station : IStation
         }
 
         _disposed = true;
+        _device.PttChanged -= OnDevicePttChanged;
         if (_started)
         {
             _device.SamplesReceived -= OnSamples;
             _modem.FrameDecoded -= OnFrameDecoded;
+        }
+
+        if (_radioCarrier is not null)
+        {
+            try
+            {
+                await _radioCarrier.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
         }
 
         _device.Dispose();
@@ -279,11 +374,48 @@ public sealed class Station : IStation
         }
     }
 
+    private void OnDevicePttChanged(bool keyed)
+    {
+        Action<bool>? handlers = TransmittingChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Delegate subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<bool>)subscriber)(keyed);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                _ = e;
+            }
+        }
+    }
+
     private void OnSamples(float[] samples)
     {
         if (_disposed)
         {
             return;
+        }
+
+        if (!_device.Ptt)
+        {
+            Action<ReadOnlyMemory<float>>? monitor = ReceiveAudio;
+            if (monitor is not null)
+            {
+                try
+                {
+                    monitor(new ReadOnlyMemory<float>(samples));
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    _ = e;
+                }
+            }
         }
 
         _modem.Process(samples);
@@ -308,5 +440,21 @@ public sealed class Station : IStation
         {
             FrameReceived?.Invoke(link, quality);
         }
+    }
+
+    /// <summary>The modem's own carrier detect and energy, as an audio fallback for a radio source.</summary>
+    private sealed class ModemCarrierSource(IModem modem) : IChannelBusySource, IBusyReadingSource
+    {
+        public bool? Busy => modem.CarrierDetect || modem.ChannelBusy ? true : false;
+
+        public BusyReading? BusyReading => null;
+    }
+
+    /// <summary>A radio's own carrier answer, falling back to the modem when it has none.</summary>
+    private sealed class RadioBusyGate(RadioCarrier radio, IBusyGate audio) : IBusyGate
+    {
+        public bool Busy => radio.Busy ?? audio.Busy;
+
+        public void Reset() => audio.Reset();
     }
 }

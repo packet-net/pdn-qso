@@ -14,7 +14,11 @@ public static class HeadlessHost
     /// <param name="config">The config, command-line overrides already applied.</param>
     /// <param name="command">What to do.</param>
     /// <param name="monitorOnly">Lock the transmitter out.</param>
-    public static async Task<int> RunAsync(QsoConfig config, HeadlessCommand command, bool monitorOnly)
+    /// <param name="timeProvider">Clock for the station and session; the system clock when
+    /// omitted.</param>
+    public static async Task<int> RunAsync(
+        QsoConfig config, HeadlessCommand command, bool monitorOnly,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(command);
@@ -40,7 +44,9 @@ public static class HeadlessHost
         using PosixSignalRegistration term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
         using PosixSignalRegistration interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
 
-        await using var host = new StationHost(config, monitorOnly || command.Action == HeadlessAction.Listen);
+        await using var host = new StationHost(
+            config, monitorOnly || command.Action == HeadlessAction.Listen,
+            timeProvider: timeProvider);
         host.Log += Console.WriteLine;
         try
         {
@@ -54,6 +60,7 @@ public static class HeadlessHost
 
         IStation station = host.Station
             ?? throw new InvalidOperationException("the station started and then was not there");
-        return await new HeadlessSession(station, config, Console.Out).RunAsync(command, stop.Token).ConfigureAwait(false);
+        return await new HeadlessSession(station, config, Console.Out, timeProvider)
+            .RunAsync(command, stop.Token).ConfigureAwait(false);
     }
 }
