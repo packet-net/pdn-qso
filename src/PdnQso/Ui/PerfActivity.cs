@@ -128,7 +128,8 @@ public sealed class PerfActivity : IActivityView
             return false;
         }
 
-        IReadOnlyList<string> problems = _model.Validate();
+        int maxPayload = MaxPayloadBytes(station);
+        IReadOnlyList<string> problems = _model.Validate(maxPayload);
         if (problems.Count > 0)
         {
             foreach (string problem in problems)
@@ -211,6 +212,11 @@ public sealed class PerfActivity : IActivityView
 
         return true;
     }
+
+    private static int MaxPayloadBytes(IStation station) =>
+        station is IStationFrameLimit limited
+            ? limited.MaxFrameBytes - LinkFrame.HeaderLength - LinkFrame.InfoHeaderLength
+            : PerfActivityModel.MaximumPayloadSize;
 
     /// <summary>Writes the latest report to the CSV and the text summary to the log.</summary>
     /// <returns>False when nothing has been measured yet.</returns>

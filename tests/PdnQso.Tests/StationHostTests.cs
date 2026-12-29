@@ -1,6 +1,7 @@
 using PdnQso;
 using PdnQso.Config;
 using PdnQso.Link;
+using PdnQso.Link.OfdmFm;
 
 namespace PdnQso.Tests;
 
@@ -26,6 +27,16 @@ public class StationHostTests : IDisposable
         Callsign = "M0LTE-7",
         Mode = mode,
         AudioCentreHz = 1500,
+        FrameLogPath = "",
+        IdentEnabled = false,
+    };
+
+    private QsoConfig OfdmFmConfig() => new()
+    {
+        Device = $"pipe:{Path.Combine(_directory, "in48")},{Path.Combine(_directory, "out48")},48000",
+        Callsign = "M0LTE-7",
+        Mode = OfdmFmStation.ModeName,
+        AudioCentreHz = null,
         FrameLogPath = "",
         IdentEnabled = false,
     };
@@ -91,6 +102,39 @@ public class StationHostTests : IDisposable
         Func<Task> send = async () =>
             await host.Station.SendAsync(host.Station.Frame(LinkFrameType.Hello, 1));
         await send.Should().ThrowAsync<InvalidOperationException>().WithMessage("*receive-only*");
+    }
+
+    [Fact]
+    public async Task Starting_Brings_Up_An_Ofdm_Fm_Station_And_Says_What_It_Needs()
+    {
+        await using var host = new StationHost(OfdmFmConfig(), stateDirectory: _directory);
+        var lines = new List<string>();
+        host.Log += lines.Add;
+
+        await host.StartAsync();
+
+        OfdmFmStation station = host.Station.Should().BeOfType<OfdmFmStation>().Subject;
+        station.Mode.Should().Be(OfdmFmStation.ModeName);
+        station.CanTransmit.Should().BeTrue();
+        station.MaxFrameBytes.Should().Be(OfdmFmStation.MaxAx25FrameBytes);
+        lines.Should().Contain(l => l.Contains("station:", StringComparison.Ordinal)
+                                    && l.Contains("48000 Hz", StringComparison.Ordinal));
+        lines.Should().Contain(l => l.Contains("squelch open", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_Monitor_Only_Ofdm_Fm_Session_Refuses_To_Transmit()
+    {
+        await using var host = new StationHost(
+            OfdmFmConfig(), monitorOnly: true, stateDirectory: _directory);
+
+        await host.StartAsync();
+
+        host.Station.Should().BeOfType<OfdmFmStation>();
+        host.Station!.CanTransmit.Should().BeFalse();
+        Func<Task> send = async () =>
+            await host.Station.SendAsync(host.Station.Frame(LinkFrameType.Hello, 1));
+        await send.Should().ThrowAsync<InvalidOperationException>().WithMessage("*receive only*");
     }
 
     [Fact]

@@ -10,6 +10,7 @@ using Packet.SoundModem.Modems;
 using PdnQso;
 using PdnQso.Config;
 using PdnQso.Headless;
+using PdnQso.Link.OfdmFm;
 using PdnQso.Ui;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
@@ -175,9 +176,7 @@ else
 // What Perf needs beyond the station: the modem's own rate, so a burst's sample count becomes
 // air time, and TXDELAY, which is part of that air time.
 static PerfLinkSettings PerfSettingsFor(QsoConfig running) => new(
-    ModemCatalog.IsKnown(running.Mode)
-        ? ModemCatalog.DspRateFor(running.Mode)
-        : running.CaptureRateHz,
+    running.ModeSampleRateHz ?? running.CaptureRateHz,
     running.TxDelayMs,
     running.ResolvedAudioCentreHz,
     running.ResolvedPerfCsvPath);

@@ -232,6 +232,14 @@ public class PerfActivityModelTests : IDisposable
     }
 
     [Fact]
+    public void A_Station_Frame_Limit_Can_Lower_The_Payload_Ceiling()
+    {
+        new PerfActivityModel { PayloadSize = 325 }.Validate(maxPayloadBytes: 324)
+            .Should().ContainSingle().Which.Should().Contain("324");
+        new PerfActivityModel { PayloadSize = 324 }.Validate(maxPayloadBytes: 324).Should().BeEmpty();
+    }
+
+    [Fact]
     public void The_Parameters_Reach_The_Run_Options()
     {
         var model = new PerfActivityModel { FrameCount = 30, PayloadSize = 64, GapMilliseconds = 250 };

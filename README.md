@@ -1,6 +1,6 @@
 # pdn-qso
 
-A terminal tool for interactive two-way testing over the [pdn-soundmodem](https://github.com/packet-net/pdn-soundmodem) modems, over the two modems built into a Tait TM8100/TM8200, and over a serial MHI modem. One radio, one correspondent, and a screen full of what actually happened: no AX.25 node in the way, no BBS, no routing. It is a test instrument with a friendly face.
+A terminal tool for interactive two-way testing over the [pdn-soundmodem](https://github.com/packet-net/pdn-soundmodem) modems, including the adaptive OFDM-FM station, over the two modems built into a Tait TM8100/TM8200, and over a serial MHI modem. One radio, one correspondent, and a screen full of what actually happened: no AX.25 node in the way, no BBS, no routing. It is a test instrument with a friendly face.
 
 Four things to do with it, in one full-screen keyboard-only UI that works over ssh and fits in 80x24:
 
@@ -11,7 +11,7 @@ Four things to do with it, in one full-screen keyboard-only UI that works over s
 | **File** | a transfer in either direction, with the receiver's have/need count | rateless fountain-coded blocks and small status frames |
 | **Perf** | frames sent, heard and delivered, goodput, mean and worst SNR, round-trip time, time on air | a scripted stream of numbered frames, or a ping-pong |
 
-Five devices: a **FlexRadio** 6000-series over the LAN (DAX audio, PTT and power), any **sound card** with a CM108 PTT widget, a public **UberSDR** web receiver for listening only, a **Tait TM8100/TM8200** on its serial port running its own modem, and a **serial MHI modem**, currently the NinoTNC native host firmware. Any mode pdn-soundmodem ships: the packet modes, the FreeDV datac modes, the MIL-STD-188-110D waveforms. On a Tait, its FFSK modem in Transparent mode, or its Short Data Messages. On an MHI modem, the modem's over-air mode through the Modem Host Interface.
+Five devices: a **FlexRadio** 6000-series over the LAN (DAX audio, PTT and power), any **sound card** with a CM108 PTT widget, a public **UberSDR** web receiver for listening only, a **Tait TM8100/TM8200** on its serial port running its own modem, and a **serial MHI modem**, currently the NinoTNC native host firmware. Any mode pdn-soundmodem ships: the packet modes, the FreeDV datac modes, the MIL-STD-188-110D waveforms, and the adaptive `ofdm-fm` station for fast data over an ordinary FM radio. On a Tait, its FFSK modem in Transparent mode, or its Short Data Messages. On an MHI modem, the modem's over-air mode through the Modem Host Interface.
 
 Everything it sends is an ordinary AX.25 UI frame inside the modem's own framing, so a monitor, a node or the daemon's frame log sees well-formed traffic and this tool coexists on a shared channel rather than jamming it.
 
@@ -38,10 +38,10 @@ The first run has no config, so it asks four questions and writes the answers to
 
 1. **The radio.** It lists this machine's sound cards, looks on the network for a FlexRadio, takes an UberSDR host if you would rather listen to somebody else's receiver, and offers a Tait radio or a serial MHI modem.
 2. **Your callsign**, with an SSID if you want one (`M0LTE-7`).
-3. **The mode**, from everything pdn-soundmodem ships, on a Tait the radio's own two, or the modem's over-air mode on an MHI modem.
-4. **Where in the audio passband to put it**, in Hz, and for a Flex or an UberSDR the RF frequency the audio centre is to land on. A Tait or an MHI modem has no audio, so it is not asked.
+3. **The mode**, from everything pdn-soundmodem ships plus the adaptive `ofdm-fm` station, on a Tait the radio's own two, or the modem's over-air mode on an MHI modem.
+4. **Where in the audio passband to put it**, in Hz, and for a Flex or an UberSDR the RF frequency the audio centre is to land on. A fixed-centre mode, a Tait, an MHI modem or OFDM-FM has no centre to ask about.
 
-Everything after that is the settings dialog on **F5**. Nothing is hidden in a file you have to hand-edit.
+Everything after that is the settings dialog on **F5**. Nothing is hidden in a file you have to hand-edit. For OFDM-FM the dialog also holds its occupied-bandwidth cap (11 kHz by default, 16 for a 25 kHz channel, 0 for no cap); the **Correspondent** field names the far station to address, or may be left blank to learn the peer from the first frame heard.
 
 ## The keys
 
@@ -71,6 +71,7 @@ pdn-qso --device mhi:/dev/ttyACM0 --mode qpsk600
 ## The devices, and what each one needs
 
 - **Sound card plus CM108 widget** (`plughw:1,0`): the card, and the PTT line. PTT is `none`, `cm108` (with the device node and the GPIO pin) or `serial` (with RTS or DTR); nothing can guess which one is wired, so it is four settings. The card runs at its own rate (48000 is the default and works for every mode) and the audio is resampled by a whole number to the mode's rate.
+- **OFDM-FM** (`--mode ofdm-fm` on any radio with audio, or `pipe:` for two instances on one machine): the adaptive modem built into pdn-soundmodem, embedded in this process at its fixed 48 kHz rate. It owns channel access, sends whole AX.25 frames as datagrams addressed unicast to the correspondent once one is known, adapts its rate and format per burst, identifies in band, and the modem learns its own channel occupancy. TXDELAY, persistence and slot time do not apply; keep the squelch open with receiver hiss around -24 dBFS rms. Its frame ceiling is 342 bytes, so chat lines, file blocks and Perf payloads are capped to fit the first-contact burst. OFDM-FM talks only to another OFDM-FM station.
 - **FlexRadio** (`flex:discover`, `flex:<ip>`, `flex:<ip>:<slice>`, or a trailing `@station` to coexist with a running SmartSDR): audio over DAX, PTT and power over the LAN. Power is set in watts and the forward-power meter is read back beside it, so the status bar says both what you asked for and what the radio delivered. Give it the RF frequency, not the dial: the dial follows from the audio centre and the sideband.
 - **UberSDR** (`ubersdr:<instance>`): a public web receiver, so **receive only**. Use it for Monitor, or as the receiving half of a two-way test with a transmitter somewhere else. There is no PTT and no power, and the status bar says so rather than showing a lamp that means nothing.
 - **Tait TM8100/TM8200** (`tait:/dev/ttyUSB0`, or `tait:<port>,<baud>` if its CCDI port is not programmed for the usual 28800): the radio is the modem, so there is no audio, no audio centre, no Morse ident and no power setting; the radio does all of that from its own programming. Every frame still carries your callsign as its AX.25 source. It runs one of two modes, and both ends have to be on the same one:
@@ -138,6 +139,7 @@ pdn-qso --config ~/b.json --device tait:/dev/ttyUSB1 --mode tait-sdm --callsign 
 |---|---|
 | Settings | `~/.config/pdn-qso/config.json` |
 | Frame log | `~/.local/share/pdn-qso/frames.db`, the daemon's own SQLite schema, so the existing tooling scores it |
+| OFDM-FM ident time | `~/.local/share/pdn-qso/ofdm-fm/`, keyed by the licence callsign and device |
 | Received files | `~/pdn-qso-received` |
 | Perf CSV | `~/pdn-qso-perf.csv` |
 

@@ -5,6 +5,7 @@ using PdnQso.Link;
 using PdnQso.Link.Audio;
 using PdnQso.Link.Devices;
 using PdnQso.Link.Mhi;
+using PdnQso.Link.OfdmFm;
 using PdnQso.Link.Logging;
 using PdnQso.Link.Tait;
 
@@ -35,6 +36,7 @@ public sealed class StationHost : IAsyncDisposable
     private static readonly TimeSpan IdentPollInterval = TimeSpan.FromSeconds(5);
 
     private readonly SemaphoreSlim _swap = new(1, 1);
+    private readonly string _stateDirectory;
     private IAudioDevice? _device;
     private IStation? _station;
     private FrameLogWriter? _frameLog;
@@ -46,11 +48,18 @@ public sealed class StationHost : IAsyncDisposable
     /// <summary>Builds a host for a config that has not been started yet.</summary>
     /// <param name="config">What to build.</param>
     /// <param name="monitorOnly">Lock the transmitter out for this session.</param>
-    public StationHost(QsoConfig config, bool monitorOnly = false)
+    /// <param name="stateDirectory">Where persistent modem state, such as the OFDM-FM
+    /// identification time, is kept; null uses the user's local application data directory.</param>
+    public StationHost(QsoConfig config, bool monitorOnly = false, string? stateDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         Config = config;
         MonitorOnly = monitorOnly;
+        _stateDirectory = stateDirectory ?? Path.Combine(
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolderOption.DoNotVerify),
+            "pdn-qso");
     }
 
     /// <summary>The config the station is running.</summary>
@@ -111,6 +120,12 @@ public sealed class StationHost : IAsyncDisposable
             if (config.ToMhiSettings() is MhiSettings hostSettings)
             {
                 await StartHostAsync(config, hostSettings, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (OfdmFmStation.IsMode(config.Mode))
+            {
+                await StartOfdmFmAsync(config, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -244,6 +259,82 @@ public sealed class StationHost : IAsyncDisposable
         StationChanged?.Invoke(station);
     }
 
+    /// <summary>
+    /// Brings up the adaptive OFDM-FM station on a radio with audio. The modem owns channel
+    /// access and identifies in band, so pdn-qso's TXDELAY and Ident settings do not apply.
+    /// </summary>
+    private async Task StartOfdmFmAsync(QsoConfig config, CancellationToken cancellationToken)
+    {
+        DeviceString device = DeviceString.Parse(config.Device);
+        IAudioDevice opened = await DeviceFactory
+            .CreateAsync(
+                device, OfdmFmStation.SampleRate,
+                config.ToDeviceOptions(Note, e => Note($"audio: {e.Message}")),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (MonitorOnly)
+        {
+            opened = new ReceiveOnlyDevice(opened);
+        }
+
+        _device = opened;
+        OfdmFmStation? station = null;
+        try
+        {
+            _frameLog = config.ResolvedFrameLogPath is string logPath
+                ? FrameLogWriter.Open(logPath)
+                : null;
+
+            station = new OfdmFmStation(
+                config.ToStationOptions(),
+                opened,
+                config.OfdmFmBandwidthKhz == 0 ? null : config.OfdmFmBandwidthKhz,
+                _stateDirectory,
+                _frameLog,
+                // StationHost has no clock of its own; tests that need a deterministic one build
+                // the station directly.
+                timeProvider: null,
+                log: Note);
+            _station = station;
+            station.Start();
+        }
+        catch
+        {
+            _station = null;
+            _device = null;
+            if (station is not null)
+            {
+                await station.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                opened.Dispose();
+                if (_frameLog is not null)
+                {
+                    await _frameLog.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
+            _frameLog = null;
+            throw;
+        }
+
+        Config = config;
+        string cap = config.OfdmFmBandwidthKhz == 0
+            ? "no bandwidth cap"
+            : string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"{config.OfdmFmBandwidthKhz} kHz bandwidth cap");
+        Note($"station: {config.Callsign} on {opened.Name}, {config.Mode} at "
+            + $"{OfdmFmStation.SampleRate} Hz, {cap}"
+            + (MonitorOnly ? " (monitor only, transmitter locked out)" : ""));
+        Note(OfdmFmStation.Guidance);
+
+        await ApplyPowerAsync(config, cancellationToken).ConfigureAwait(false);
+        StationChanged?.Invoke(_station);
+    }
+
     /// <summary>Sets the power the config asks for, if the device has a power control.</summary>
     private async Task ApplyPowerAsync(QsoConfig config, CancellationToken cancellationToken)
     {
@@ -274,6 +365,13 @@ public sealed class StationHost : IAsyncDisposable
 
     private void StartIdent(QsoConfig config, IAudioDevice device, int rate)
     {
+        if (OfdmFmStation.IsMode(config.Mode))
+        {
+            // The OFDM-FM host identifies in band itself; pdn-qso's Morse ident settings do not
+            // apply and a separate keyup would fight the channel transmitter loop.
+            return;
+        }
+
         if (!config.IdentEnabled || MonitorOnly || !device.CanTransmit)
         {
             return;

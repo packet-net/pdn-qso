@@ -90,6 +90,7 @@ public static class SettingsDialog
 
         private readonly TextField _device;
         private readonly TextField _callsign;
+        private readonly TextField _correspondent;
         private readonly TextField _mode;
         private readonly TextField _audioCentre;
         private readonly TextField _rfFrequency;
@@ -123,12 +124,14 @@ public static class SettingsDialog
         private readonly TextField _uberSdrMode;
         private readonly TextField _uberSdrPassword;
         private readonly CheckBox _useMixerPower;
+        private readonly TextField _ofdmFmBandwidth;
 
         public Fields(View parent, QsoConfig config)
         {
             int left = 0;
             _device = Add(parent, 1, ref left, "Device", config.Device);
             _callsign = Add(parent, 1, ref left, "Callsign", config.Callsign);
+            _correspondent = Add(parent, 1, ref left, "Correspondent", config.Correspondent ?? "");
             _mode = Add(parent, 1, ref left, "Mode", config.Mode);
             _audioCentre = Add(parent, 1, ref left, "Audio centre Hz", Text(config.AudioCentreHz));
             _rfFrequency = Add(parent, 1, ref left, "RF frequency Hz", Text(config.RfFrequencyHz));
@@ -164,6 +167,9 @@ public static class SettingsDialog
             _uberSdrMode = Add(parent, SecondColumn, ref right, "UberSDR mode", config.UberSdrMode);
             _uberSdrPassword = Add(parent, SecondColumn, ref right, "UberSDR password", config.UberSdrPassword ?? "");
             _useMixerPower = Check(parent, SecondColumn, ref right, "Mixer as power", config.UseMixerPower);
+            _ofdmFmBandwidth = Add(
+                parent, SecondColumn, ref right, "OFDM-FM cap kHz",
+                Text(config.OfdmFmBandwidthKhz));
 
             parent.Add(new Label
             {
@@ -189,6 +195,7 @@ public static class SettingsDialog
             {
                 Device = _device.Text.Trim(),
                 Callsign = _callsign.Text.Trim().ToUpperInvariant(),
+                Correspondent = Empty(_correspondent)?.ToUpperInvariant(),
                 Mode = _mode.Text.Trim(),
                 AudioCentreHz = OptionalDouble(_audioCentre, "Audio centre", badNumbers),
                 RfFrequencyHz = OptionalDouble(_rfFrequency, "RF frequency", badNumbers),
@@ -224,6 +231,8 @@ public static class SettingsDialog
                 UberSdrMode = _uberSdrMode.Text.Trim(),
                 UberSdrPassword = Empty(_uberSdrPassword),
                 UseMixerPower = _useMixerPower.Value == CheckState.Checked,
+                OfdmFmBandwidthKhz = Integer(
+                    _ofdmFmBandwidth, "OFDM-FM bandwidth", current.OfdmFmBandwidthKhz, badNumbers),
             };
 
             if (badNumbers.Count > 0)

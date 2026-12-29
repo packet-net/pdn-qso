@@ -234,9 +234,10 @@ public sealed record CommandLine
                                ubersdr:<instance>, pipe:<in>,<out>[,<rate>], a Tait
                                TM8100/TM8200 on its serial port, tait:<port>[,<baud>], or a
                                serial MHI modem, mhi:<port>[,<baud>]
-           --mode <mode>       a modem mode, e.g. bpsk300, qpsk2400, ms110d-wn13; on a Tait,
-                               tait-ffsk or tait-sdm; on an MHI modem, the modem's over-air
-                               mode under its normal pdn-soundmodem name
+           --mode <mode>       a modem mode, e.g. bpsk300, qpsk2400, ms110d-wn13, or the
+                               adaptive ofdm-fm station; on a Tait, tait-ffsk or tait-sdm; on
+                               an MHI modem, the modem's over-air mode under its normal
+                               pdn-soundmodem name
            --callsign <call>   CALL or CALL-SSID
            --monitor-only      never transmit: listen, show and log only
            -h, --help          this

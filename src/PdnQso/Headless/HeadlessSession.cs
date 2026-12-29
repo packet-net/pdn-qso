@@ -192,6 +192,13 @@ public sealed class HeadlessSession
     private async Task<int> StreamAsync(HeadlessCommand command, CancellationToken cancellationToken)
     {
         int payload = command.PayloadBytes ?? DefaultStreamPayload();
+        int maxPayload = MaxStreamPayload();
+        if (payload > maxPayload)
+        {
+            Say($"stream: payload {payload} bytes is more than {_station.Mode} carries ({maxPayload})");
+            return 2;
+        }
+
         var options = new PerfStreamOptions
         {
             FrameCount = command.Count,
@@ -219,8 +226,12 @@ public sealed class HeadlessSession
     }
 
     /// <summary>128 bytes, or as much as one frame of the mode carries if that is less.</summary>
-    private int DefaultStreamPayload() =>
-        TaitModes.IsTait(_config.Mode) ? Math.Min(128, TaitModes.MaxPayloadBytes(_config.Mode)) : 128;
+    private int DefaultStreamPayload() => Math.Min(128, MaxStreamPayload());
+
+    private int MaxStreamPayload() =>
+        _station is IStationFrameLimit limited
+            ? limited.MaxFrameBytes - LinkFrame.HeaderLength - LinkFrame.InfoHeaderLength
+            : PdnQso.Link.Transfer.LinkCapacity.MaxPayloadBytes;
 
     private async Task HoldAsync(TimeSpan? runFor, CancellationToken cancellationToken)
     {

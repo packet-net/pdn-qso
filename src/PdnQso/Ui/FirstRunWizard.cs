@@ -4,6 +4,7 @@ using Packet.SoundModem.Modems;
 using PdnQso.Config;
 using PdnQso.Link.Devices;
 using PdnQso.Link.Mhi;
+using PdnQso.Link.OfdmFm;
 using PdnQso.Link.Tait;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
@@ -80,7 +81,10 @@ public static class FirstRunWizard
                     : "The modem. Both ends have to be on the same one.",
             tait
                 ? [.. TaitModes.All.Select(m => new Choice($"{m,-22} {TaitModes.Describe(m)}", m))]
-                : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))],
+                : host
+                    ? [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m))]
+                    : [.. ModemCatalog.AllModes.Select(m => new Choice(ModeLabel(m), m)),
+                       new Choice(ModeLabel(OfdmFmStation.ModeName), OfdmFmStation.ModeName)],
             tait && !TaitModes.IsTait(config.Mode) ? TaitModes.Ffsk : config.Mode);
         if (mode is null)
         {
@@ -137,7 +141,10 @@ public static class FirstRunWizard
     private static string ModeLabel(string mode) =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"{mode,-22} {ModemCatalog.DspRateFor(mode)} Hz");
+            $"{mode,-22} {RateFor(mode)} Hz");
+
+    private static int RateFor(string mode) =>
+        OfdmFmStation.IsMode(mode) ? OfdmFmStation.SampleRate : ModemCatalog.DspRateFor(mode);
 
     private static string Hz(string label, double hz) =>
         string.Create(CultureInfo.InvariantCulture, $"{label} ({hz:0} Hz)");
