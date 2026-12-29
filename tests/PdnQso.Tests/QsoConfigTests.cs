@@ -215,6 +215,10 @@ public class QsoConfigTests : IDisposable
             .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
         (Good() with { OutputGain = 1e300 }).Validate()
             .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { InputGain = 1e-300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { OutputGain = 1e-300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
     }
 
     [Fact]

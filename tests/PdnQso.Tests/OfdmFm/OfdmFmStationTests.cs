@@ -516,8 +516,15 @@ public class OfdmFmStationTests
             LinkAddress.FromAscii("G0OLD-1"));
 
         Task dispose = await disposing.Task;
-        await VirtualTime.WaitForAsync(() => ownedEntered.IsSet);
-        releaseOwned.Set();
+        try
+        {
+            await VirtualTime.WaitForAsync(() => ownedEntered.IsSet);
+        }
+        finally
+        {
+            releaseOwned.Set();
+        }
+
         await dispose;
         device.Disposed.Should().BeTrue();
     }

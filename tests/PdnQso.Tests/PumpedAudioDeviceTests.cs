@@ -265,12 +265,14 @@ public class PumpedAudioDeviceTests
     [Fact]
     public async Task A_blocked_ptt_subscriber_does_not_stop_disposal_unkeying()
     {
-        var output = new CaptureOutput();
+        var output = new BlockingOutput();
         var unkeyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ptt = new SignalPtt(unkeyed);
-        var device = new PumpedAudioDevice(
-            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4,
+            stopTimeout: TimeSpan.Zero);
         var keyedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var falseSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseKeyed = new ManualResetEventSlim();
         var seen = new List<bool>();
         device.PttChanged += keyed =>
@@ -284,6 +286,10 @@ public class PumpedAudioDeviceTests
             {
                 keyedEntered.TrySetResult();
                 releaseKeyed.Wait();
+            }
+            else
+            {
+                falseSeen.TrySetResult();
             }
         };
         var channel = new SoundModemChannel(48_000, new VirtualClock(), randomSeed: 1);
@@ -304,21 +310,27 @@ public class PumpedAudioDeviceTests
         {
             Task dispose = Task.Run(device.Dispose);
             await unkeyed.Task;
-            releaseKeyed.Set();
-            await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
             await dispose;
-            device.Ptt.Should().BeFalse();
+            dispose.IsCompleted.Should().BeTrue(
+                "disposal completes without waiting on the blocked subscriber");
+            output.Disposed.Should().BeFalse("the channel write is still blocked");
+
+            releaseKeyed.Set();
+            await falseSeen.Task;
+            lock (seen)
+            {
+                seen.Should().Equal([true, false], "notifications stay in the order of the PTT edges");
+            }
         }
         finally
         {
             releaseKeyed.Set();
+            output.Release.Set();
         }
 
+        await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
         await withdraw.CancelAsync();
-        lock (seen)
-        {
-            seen.Should().Equal([true, false], "notifications stay in the order of the PTT edges");
-        }
+        device.Ptt.Should().BeFalse();
     }
 
     private sealed class BlockingOutput : IAudioOutput, IDisposable

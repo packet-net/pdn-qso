@@ -486,6 +486,7 @@ public sealed record QsoConfig
 
         if (!double.IsFinite(InputGain) || !double.IsFinite(OutputGain)
             || !float.IsFinite((float)InputGain) || !float.IsFinite((float)OutputGain)
+            || (float)InputGain <= 0f || (float)OutputGain <= 0f
             || InputGain <= 0 || OutputGain <= 0)
         {
             problems.Add("Gain: a gain has to be finite and representable in single precision, and above zero; zero is silence.");

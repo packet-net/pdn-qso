@@ -115,6 +115,8 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private int _receiveDroppedNoticed;
     private int _sendsInFlight;
     private int _sendsDrainTarget;
+    private bool _deferredSendCleanup;
+    private bool _sendResourcesDisposed;
     private int _deliveryHandlerThread;
     private readonly ConcurrentDictionary<int, int> _transmitHandlers = new();
     private int _logHandlerThread;
@@ -340,11 +342,10 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
         catch
         {
-            _rolledBack = true;
+            RollBackStart(new InvalidOperationException(
+                "the OFDM-FM station failed to start and cannot transmit; dispose it and build another"));
             _device.SamplesReceived -= OnSamples;
             _transmitterStop.Cancel();
-            FailPendingSends(new InvalidOperationException(
-                "the OFDM-FM station failed to start and cannot transmit; dispose it and build another"));
             _received.Writer.TryComplete();
             _logs.Writer.TryComplete();
             WaitFinished(_transmitter);
@@ -526,6 +527,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         finally
         {
             TaskCompletionSource? drained = null;
+            bool deferredCleanup = false;
             lock (_sendGate)
             {
                 --_sendsInFlight;
@@ -534,9 +536,20 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                     drained = _sendsDrained;
                     _sendsDrained = null;
                 }
+
+                if (_sendsInFlight == 0 && _deferredSendCleanup && !_sendResourcesDisposed)
+                {
+                    _deferredSendCleanup = false;
+                    _sendResourcesDisposed = true;
+                    deferredCleanup = true;
+                }
             }
 
             drained?.TrySetResult();
+            if (deferredCleanup)
+            {
+                await DisposeSendResourcesAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -658,22 +671,55 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             }
             finally
             {
+                bool cleanupNow = false;
+                lock (_sendGate)
+                {
+                    bool quiescent = sendsQuiescent || _sendsInFlight == 0;
+                    if (quiescent)
+                    {
+                        if (!_sendResourcesDisposed)
+                        {
+                            _sendResourcesDisposed = true;
+                            cleanupNow = true;
+                        }
+                    }
+                    else
+                    {
+                        _deferredSendCleanup = true;
+                    }
+                }
+
                 try
                 {
-                    if (_frameLog is not null && sendsQuiescent)
+                    if (cleanupNow)
                     {
-                        await _frameLog.DisposeAsync().ConfigureAwait(false);
+                        await DisposeSendResourcesAsync().ConfigureAwait(false);
                     }
                 }
                 finally
                 {
                     _transmitterStop.Dispose();
-                    if (sendsQuiescent)
-                    {
-                        _transmit.Dispose();
-                    }
                 }
             }
+        }
+    }
+
+    private async ValueTask DisposeSendResourcesAsync()
+    {
+        try
+        {
+            if (_frameLog is not null)
+            {
+                await _frameLog.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            QueueLog($"ofdm-fm: frame log dispose failed - {e.Message}");
+        }
+        finally
+        {
+            _transmit.Dispose();
         }
     }
 
@@ -781,6 +827,30 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         {
             HandleTransmitterFault(e);
             QueueLog($"ofdm-fm: transmitter stopped - {e.Message}");
+        }
+    }
+
+    private void RollBackStart(Exception reason)
+    {
+        List<(long Tag, TaskCompletionSource<TransmittedEvent> Completion)> pending = [];
+        lock (_sendGate)
+        {
+            _rolledBack = true;
+            lock (_waitingLock)
+            {
+                foreach ((long tag, TaskCompletionSource<TransmittedEvent> completion) in _waiting)
+                {
+                    pending.Add((tag, completion));
+                }
+
+                _waiting.Clear();
+            }
+        }
+
+        foreach ((long tag, TaskCompletionSource<TransmittedEvent> completion) in pending)
+        {
+            CancelTag(tag);
+            completion.TrySetException(reason);
         }
     }
 
