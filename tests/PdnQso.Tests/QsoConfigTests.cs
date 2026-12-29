@@ -184,6 +184,30 @@ public class QsoConfigTests : IDisposable
             .Should().ContainSingle().Which.Should().Contain("/dev/hidraw0");
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Non_Finite_Numbers_Are_Refused_In_Every_Floating_Setting(double bad)
+    {
+        (Good() with { RfFrequencyHz = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("RF frequency:", StringComparison.Ordinal));
+        (Good() with { AudioCentreHz = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Audio centre:", StringComparison.Ordinal));
+        (Good() with { InputGain = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { OutputGain = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { Power = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Power:", StringComparison.Ordinal));
+        (Good() with { IdentWpm = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Ident speed:", StringComparison.Ordinal));
+        (Good() with { FountainC = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Fountain:", StringComparison.Ordinal));
+        (Good() with { FountainDelta = bad }).Validate()
+            .Should().Contain(p => p.StartsWith("Fountain:", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Everything_Wrong_Is_Listed_At_Once_Rather_Than_One_Thing_At_A_Time()
     {

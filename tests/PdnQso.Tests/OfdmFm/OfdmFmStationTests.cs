@@ -525,7 +525,25 @@ public class OfdmFmStationTests
     [Fact]
     public async Task A_start_failure_rolls_back_and_leaves_the_station_unusable_until_disposed()
     {
-        var device = new FakeDevice { StartThrows = true };
+        var transmitterStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transmitterStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new FakeDevice
+        {
+            StartThrows = true,
+            Transmitter = async token =>
+            {
+                transmitterStarted.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    transmitterStopped.TrySetResult();
+                    throw;
+                }
+            },
+        };
         var modem = new FakeModem();
         var station = new OfdmFmStation(
             Options(), device, modem,
@@ -534,10 +552,41 @@ public class OfdmFmStationTests
 
         Action start = station.Start;
         start.Should().Throw<IOException>().WithMessage("start failed");
-        device.TransmitterRan.Should().BeTrue("the transmitter was started before the device failed");
+        transmitterStarted.Task.IsCompleted.Should().BeTrue();
+        transmitterStopped.Task.IsCompleted.Should().BeTrue("rollback waited for the transmitter to stop");
+        station.CanTransmit.Should().BeFalse();
+        Func<Task> send = () => station.SendAsync(station.Frame(LinkFrameType.Hello, 1));
+        await send.Should().ThrowAsync<InvalidOperationException>().WithMessage("*failed to start*");
         start.Should().Throw<InvalidOperationException>().WithMessage("*cannot be restarted*");
 
         await station.DisposeAsync();
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Concurrent_transmit_handlers_do_not_clear_each_others_self_dispose_marker()
+    {
+        (OfdmFmStation station, FakeModem modem, FakeDevice device) = Make();
+        int handlers = 0;
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseFirst = new ManualResetEventSlim();
+        station.FrameTransmitted += (_, _) =>
+        {
+            if (Interlocked.Increment(ref handlers) == 1)
+            {
+                firstEntered.TrySetResult();
+                releaseFirst.Wait();
+                station.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+        };
+
+        Task first = Task.Run(() => station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "one"u8)));
+        await firstEntered.Task;
+        Task second = station.SendAsync(station.Frame(LinkFrameType.Chat, 2, "two"u8));
+        await second;
+        releaseFirst.Set();
+        await first;
+
         device.Disposed.Should().BeTrue();
     }
 

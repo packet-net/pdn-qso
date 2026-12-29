@@ -208,27 +208,58 @@ public class PumpedAudioDeviceTests
         var output = new BlockingOutput();
         var ptt = new RecordingPtt();
         using var device = new PumpedAudioDevice(
-            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4,
+            stopTimeout: TimeSpan.FromMinutes(10));
         Task send = device.TransmitAsync(new float[] { 0.25f });
         await output.Entered.Task;
-
-        Task dispose = Task.Run(device.Dispose);
-        for (int i = 0; i < 200 && !dispose.IsCompleted; i++)
+        try
         {
+            Task dispose = Task.Run(device.Dispose);
             await Task.Yield();
+            dispose.IsCompleted.Should().BeFalse("dispose waits for the active burst");
+            output.Disposed.Should().BeFalse();
+            device.Ptt.Should().BeTrue("the transmitter stays keyed while its audio is going out");
+
+            output.Release.Set();
+            await send;
+            await dispose;
+            output.Disposed.Should().BeTrue();
+            output.DisposedWhileWriting.Should().BeFalse();
+            device.Ptt.Should().BeFalse();
+            ptt.Calls.Should().Equal(["key", "unkey"]);
         }
+        finally
+        {
+            output.Release.Set();
+        }
+    }
 
-        dispose.IsCompleted.Should().BeFalse("dispose waits for the active burst");
-        output.Disposed.Should().BeFalse();
-        device.Ptt.Should().BeTrue("the transmitter stays keyed while its audio is going out");
+    [Fact]
+    public async Task A_dispose_timeout_defers_resource_close_until_the_active_burst_returns()
+    {
+        var output = new BlockingOutput();
+        var ptt = new RecordingPtt();
+        using var device = new PumpedAudioDevice(
+            "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4,
+            stopTimeout: TimeSpan.Zero);
+        Task send = device.TransmitAsync(new float[] { 0.25f });
+        await output.Entered.Task;
+        try
+        {
+            device.Dispose();
 
-        output.Release.Set();
-        await send;
-        await dispose;
-        output.Disposed.Should().BeTrue();
-        output.DisposedWhileWriting.Should().BeFalse();
-        device.Ptt.Should().BeFalse();
-        ptt.Calls.Should().Equal(["key", "unkey"]);
+            output.Disposed.Should().BeFalse("the output is still being written");
+            device.Ptt.Should().BeFalse("PTT is dropped even when the write is stalled");
+
+            output.Release.Set();
+            await send;
+            output.Disposed.Should().BeTrue("the finishing burst closes the deferred resources");
+            output.DisposedWhileWriting.Should().BeFalse();
+        }
+        finally
+        {
+            output.Release.Set();
+        }
     }
 
     [Fact]
@@ -241,8 +272,14 @@ public class PumpedAudioDeviceTests
             "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4);
         var keyedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseKeyed = new ManualResetEventSlim();
+        var seen = new List<bool>();
         device.PttChanged += keyed =>
         {
+            lock (seen)
+            {
+                seen.Add(keyed);
+            }
+
             if (keyed)
             {
                 keyedEntered.TrySetResult();
@@ -254,8 +291,14 @@ public class PumpedAudioDeviceTests
         channel.Csma.TxTailMilliseconds = 0;
         channel.Csma.Persistence = 255;
         using var stop = new CancellationTokenSource();
+        using var withdraw = new CancellationTokenSource();
         Task loop = device.RunTransmitterAsync(channel, stop.Token);
-        _ = channel.EnqueueTransmit(_ => [1f]);
+        Task sent = channel.EnqueueTransmit(_ => [1f], withdraw: withdraw.Token);
+        _ = sent.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
         await keyedEntered.Task;
 
         Task dispose = Task.Run(device.Dispose);
@@ -263,7 +306,12 @@ public class PumpedAudioDeviceTests
         releaseKeyed.Set();
         await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
         await dispose;
+        await withdraw.CancelAsync();
         device.Ptt.Should().BeFalse();
+        lock (seen)
+        {
+            seen.Should().Equal([true, false], "notifications stay in the order of the PTT edges");
+        }
     }
 
     private sealed class BlockingOutput : IAudioOutput, IDisposable

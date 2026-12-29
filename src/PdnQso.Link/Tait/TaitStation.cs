@@ -80,9 +80,9 @@ public sealed class TaitStation : IStation, IAirTimeSource, IStationFrameLimit
         ArgumentNullException.ThrowIfNull(settings);
         ITaitLink link = mode switch
         {
-            TaitModes.Ffsk => await TaitFfskLink.OpenAsync(settings, cancellationToken: cancellationToken)
+            TaitModes.Ffsk => await TaitFfskLink.OpenAsync(settings, timeProvider, cancellationToken)
                 .ConfigureAwait(false),
-            TaitModes.Sdm => await TaitSdmLink.OpenAsync(settings, cancellationToken: cancellationToken)
+            TaitModes.Sdm => await TaitSdmLink.OpenAsync(settings, timeProvider, cancellationToken)
                 .ConfigureAwait(false),
             _ => throw new ArgumentException($"'{mode}' is not a Tait mode", nameof(mode)),
         };

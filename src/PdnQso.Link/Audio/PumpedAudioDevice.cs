@@ -44,10 +44,17 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
     private readonly SemaphoreSlim _keyed = new(1, 1);
     private readonly object _modeGate = new();
     private readonly object _pttGate = new();
+    private readonly object _pttEventGate = new();
+    private readonly Queue<bool> _pttEvents = new();
+    private readonly TimeSpan _stopTimeout;
     private float[] _transmitScratch = [];
+    private bool _publishingPtt;
+    private bool _resourcesReleased;
+    private bool _disposePending;
     private Thread? _pump;
     private CancellationTokenSource? _channelStop;
     private Task? _channelLoop;
+    private TaskCompletionSource? _channelFinished;
     private TaskCompletionSource? _singleDrained;
     private int _singleInFlight;
     private bool _singleTransmitting;
@@ -69,6 +76,8 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
     /// station has gone deaf instead of simply going quiet.</param>
     /// <param name="owned">Something else this device is responsible for closing - the Flex
     /// runtime, which owns a radio session and disposes asynchronously.</param>
+    /// <param name="stopTimeout">How long disposal waits for an active transmitter loop or
+    /// burst before leaving it to finish its cleanup; null uses two seconds.</param>
     /// <exception cref="ArgumentException">Capture and playback disagree about the rate.</exception>
     public PumpedAudioDevice(
         string name,
@@ -80,7 +89,8 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         float inputGain = 1.0f,
         float outputGain = 1.0f,
         Action<Exception>? faulted = null,
-        IAsyncDisposable? owned = null)
+        IAsyncDisposable? owned = null,
+        TimeSpan? stopTimeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(input);
@@ -105,6 +115,7 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         _outputGain = outputGain;
         _faulted = faulted;
         _owned = owned;
+        _stopTimeout = stopTimeout ?? TimeSpan.FromSeconds(2);
     }
 
     /// <inheritdoc />
@@ -193,6 +204,7 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
 
         CancellationTokenSource linked;
         Task loop;
+        TaskCompletionSource finished;
         lock (_modeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -224,14 +236,17 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                 throw;
             }
 
+            finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _channelStop = linked;
             _channelLoop = loop;
-            return FinishChannelAsync(loop, linked, release);
+            _channelFinished = finished;
+            return FinishChannelAsync(loop, linked, release, finished);
         }
     }
 
     private async Task FinishChannelAsync(
-        Task loop, CancellationTokenSource linked, CancellationTokenRegistration release)
+        Task loop, CancellationTokenSource linked, CancellationTokenRegistration release,
+        TaskCompletionSource finished)
     {
         try
         {
@@ -248,9 +263,16 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                     _channelLoop = null;
                     _channelStop = null;
                 }
+
+                if (ReferenceEquals(_channelFinished, finished))
+                {
+                    _channelFinished = null;
+                }
             }
 
+            finished.TrySetResult();
             linked.Dispose();
+            ReleaseResourcesIfReady();
         }
     }
 
@@ -361,6 +383,7 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
             }
 
             drained?.TrySetResult();
+            ReleaseResourcesIfReady();
         }
     }
 
@@ -370,7 +393,6 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         Task? channelLoop;
         Task? singleDrained = null;
         bool singleQuiescent;
-        bool channelQuiescent = true;
         lock (_modeGate)
         {
             if (_disposed)
@@ -379,7 +401,7 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
             }
 
             _disposed = true;
-            channelLoop = _channelLoop;
+            channelLoop = _channelFinished?.Task ?? _channelLoop;
             singleQuiescent = _singleInFlight == 0;
             if (!singleQuiescent)
             {
@@ -395,11 +417,10 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         {
             try
             {
-                if (!channelLoop.Wait(TimeSpan.FromSeconds(2)))
+                if (!channelLoop.Wait(_stopTimeout))
                 {
-                    channelQuiescent = false;
                     ReportFault(new TimeoutException(
-                        $"'{Name}' channel transmitter did not stop within 2 s"));
+                        $"'{Name}' channel transmitter did not stop within {_stopTimeout.TotalSeconds:0.#} s"));
                 }
             }
             catch (AggregateException e)
@@ -416,23 +437,10 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         {
             try
             {
-                if (!singleDrained.Wait(TimeSpan.FromSeconds(2)))
+                if (!singleDrained.Wait(_stopTimeout))
                 {
-                    singleQuiescent = false;
-                    lock (_modeGate)
-                    {
-                        if (ReferenceEquals(_singleDrained?.Task, singleDrained))
-                        {
-                            _singleDrained = null;
-                        }
-                    }
-
                     ReportFault(new TimeoutException(
-                        $"'{Name}' single transmission did not stop within 2 s"));
-                }
-                else
-                {
-                    singleQuiescent = true;
+                        $"'{Name}' single transmission did not stop within {_stopTimeout.TotalSeconds:0.#} s"));
                 }
             }
             catch (AggregateException e)
@@ -460,7 +468,55 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
             ReportFault(e);
         }
 
-        _pump?.Join(TimeSpan.FromSeconds(2));
+        _pump?.Join(_stopTimeout);
+
+        bool releaseNow;
+        lock (_modeGate)
+        {
+            singleQuiescent = _singleInFlight == 0;
+            bool channelQuiescent = _channelLoop is null;
+            _disposePending = !(singleQuiescent && channelQuiescent);
+            releaseNow = !_disposePending && !_resourcesReleased;
+            if (releaseNow)
+            {
+                _resourcesReleased = true;
+            }
+        }
+
+        if (releaseNow)
+        {
+            DisposeResources();
+        }
+    }
+
+    private void ReleaseResourcesIfReady()
+    {
+        bool release;
+        lock (_modeGate)
+        {
+            if (!_disposed || _resourcesReleased || !_disposePending)
+            {
+                return;
+            }
+
+            if (_singleInFlight != 0 || _channelLoop is not null)
+            {
+                return;
+            }
+
+            _resourcesReleased = true;
+            _disposePending = false;
+            release = true;
+        }
+
+        if (release)
+        {
+            DisposeResources();
+        }
+    }
+
+    private void DisposeResources()
+    {
         try
         {
             (_input as IDisposable)?.Dispose();
@@ -488,15 +544,8 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                     }
                     finally
                     {
-                        if (channelQuiescent && singleQuiescent)
-                        {
-                            _stopping.Dispose();
-                        }
-
-                        if (singleQuiescent)
-                        {
-                            _keyed.Dispose();
-                        }
+                        _stopping.Dispose();
+                        _keyed.Dispose();
                     }
                 }
             }
@@ -612,7 +661,6 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
 
     private void SetPtt(bool value)
     {
-        Action<bool>? handlers;
         lock (_pttGate)
         {
             if (_ptton == value)
@@ -631,27 +679,53 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                 _ptt?.Unkey();
                 _ptton = false;
             }
-
-            handlers = PttChanged;
         }
 
-        if (handlers is null)
+        lock (_pttEventGate)
         {
-            return;
-        }
-
-        // A status-lamp subscriber must never keep the PTT path from unkeying or tear the
-        // capture pump down; report its failure and continue with the other subscribers. The
-        // PTT lock is not held here, so a subscriber that blocks or calls back cannot deadlock.
-        foreach (Delegate subscriber in handlers.GetInvocationList())
-        {
-            try
+            _pttEvents.Enqueue(value);
+            if (_publishingPtt)
             {
-                ((Action<bool>)subscriber)(value);
+                return;
             }
-            catch (Exception e) when (e is not OutOfMemoryException)
+
+            _publishingPtt = true;
+        }
+
+        while (true)
+        {
+            bool next;
+            lock (_pttEventGate)
             {
-                ReportFault(e);
+                if (_pttEvents.Count == 0)
+                {
+                    _publishingPtt = false;
+                    return;
+                }
+
+                next = _pttEvents.Dequeue();
+            }
+
+            Action<bool>? handlers = PttChanged;
+            if (handlers is null)
+            {
+                continue;
+            }
+
+            // A status-lamp subscriber must never keep the PTT path from unkeying or tear the
+            // capture pump down; report its failure and continue with the other subscribers. The
+            // PTT lock is not held here, and a separate publisher drains events in order so a
+            // blocked subscriber cannot reorder a later unkey past an earlier key.
+            foreach (Delegate subscriber in handlers.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<bool>)subscriber)(next);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    ReportFault(e);
+                }
             }
         }
     }

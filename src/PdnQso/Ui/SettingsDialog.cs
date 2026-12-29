@@ -347,7 +347,8 @@ public static class SettingsDialog
                 return null;
             }
 
-            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value))
             {
                 return value;
             }
@@ -359,7 +360,8 @@ public static class SettingsDialog
         private static double Double(TextField field, string name, double fallback, List<string> bad)
         {
             string text = field.Text.Trim();
-            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value))
             {
                 return value;
             }

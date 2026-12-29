@@ -456,7 +456,8 @@ public sealed record QsoConfig
                     $"Audio centre: {Mode} has a centre fixed by its specification and will not "
                     + "take one. Leave it blank.");
             }
-            else if (centre <= 0 || centre >= ModemCatalog.DspRateFor(Mode) / 2.0)
+            else if (!double.IsFinite(centre) || centre <= 0
+                     || centre >= ModemCatalog.DspRateFor(Mode) / 2.0)
             {
                 problems.Add(
                     string.Create(
@@ -473,9 +474,9 @@ public sealed record QsoConfig
                 "RF frequency: an UberSDR receiver has to be told where to listen.");
         }
 
-        if (RfFrequencyHz is double rf && rf <= 0)
+        if (RfFrequencyHz is double rf && (!double.IsFinite(rf) || rf <= 0))
         {
-            problems.Add("RF frequency: it is a frequency in Hz, so it is above zero.");
+            problems.Add("RF frequency: it is a finite frequency in Hz, so it is above zero.");
         }
 
         if (TxDelayMs < 0)
@@ -483,9 +484,10 @@ public sealed record QsoConfig
             problems.Add("TX delay: it cannot be negative.");
         }
 
-        if (InputGain <= 0 || OutputGain <= 0)
+        if (!double.IsFinite(InputGain) || !double.IsFinite(OutputGain)
+            || InputGain <= 0 || OutputGain <= 0)
         {
-            problems.Add("Gain: a gain of zero is silence, and a negative one is nonsense.");
+            problems.Add("Gain: a gain has to be finite and above zero; zero is silence.");
         }
 
         if (CaptureRateHz <= 0)
@@ -501,9 +503,9 @@ public sealed record QsoConfig
                 + $"{modeRate} Hz {Mode} runs at. 48000 works for every mode.");
         }
 
-        if (Power is double power && power < 0)
+        if (Power is double power && (!double.IsFinite(power) || power < 0))
         {
-            problems.Add("Power: it cannot be negative.");
+            problems.Add("Power: it has to be a finite number and cannot be negative.");
         }
 
         if (PttType is not ("none" or "cm108" or "serial"))
@@ -527,9 +529,9 @@ public sealed record QsoConfig
             problems.Add("Ident interval: it has to be more than nothing.");
         }
 
-        if (IdentEnabled && IdentWpm <= 0)
+        if (IdentEnabled && (!double.IsFinite(IdentWpm) || IdentWpm <= 0))
         {
-            problems.Add("Ident speed: it is words per minute, so it is above zero.");
+            problems.Add("Ident speed: it is words per minute, so it is a finite number above zero.");
         }
 
         if (AckTimeoutMs <= 0)
@@ -556,9 +558,10 @@ public sealed record QsoConfig
             problems.Add("Perf CSV: give a full path.");
         }
 
-        if (FountainC <= 0 || FountainDelta is <= 0 or >= 1)
+        if (!double.IsFinite(FountainC) || FountainC <= 0
+            || !double.IsFinite(FountainDelta) || FountainDelta is <= 0 or >= 1)
         {
-            problems.Add("Fountain: c is above zero and delta is between zero and one.");
+            problems.Add("Fountain: c and delta are finite, c is above zero and delta is between zero and one.");
         }
 
         return problems;

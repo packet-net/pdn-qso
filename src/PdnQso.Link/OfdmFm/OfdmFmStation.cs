@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using M0LTE.OfdmFm;
 using Packet.ModemHost;
@@ -115,7 +116,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private int _sendsInFlight;
     private int _sendsDrainTarget;
     private int _deliveryHandlerThread;
-    private int _transmitHandlerThread;
+    private readonly ConcurrentDictionary<int, int> _transmitHandlers = new();
     private int _logHandlerThread;
     private TaskCompletionSource? _sendsDrained;
     private volatile Exception? _transmitterFault;
@@ -124,7 +125,7 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     private Task _logPump = Task.CompletedTask;
     private bool _deviceCanTransmit;
     private bool _started;
-    private bool _rolledBack;
+    private volatile bool _rolledBack;
     private volatile bool _disposed;
 
     /// <summary>Builds a station over a device and the real pdn-soundmodem OFDM-FM host.</summary>
@@ -276,7 +277,8 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
     public string DeviceName => _device.Name;
 
     /// <inheritdoc />
-    public bool CanTransmit => _deviceCanTransmit && _transmitterFault is null;
+    public bool CanTransmit =>
+        _deviceCanTransmit && _transmitterFault is null && !_rolledBack;
 
     /// <inheritdoc />
     public bool Busy =>
@@ -366,6 +368,12 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         ReadOnlyMemory<byte> ax25Frame, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_rolledBack)
+        {
+            throw new InvalidOperationException(
+                "the OFDM-FM station failed to start and cannot transmit; dispose it and build another");
+        }
+
         if (!_deviceCanTransmit)
         {
             throw new InvalidOperationException(
@@ -407,6 +415,12 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
                 lock (_sendGate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (_rolledBack)
+                    {
+                        throw new InvalidOperationException(
+                            "the OFDM-FM station failed to start and cannot transmit; dispose it and build another");
+                    }
+
                     if (_transmitterFault is { } raceFault)
                     {
                         throw new InvalidOperationException(
@@ -492,14 +506,18 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
             if (transmitted is not null)
             {
                 _ = LinkFrame.TryDecode(transmitted, out LinkFrame? link);
-                Volatile.Write(ref _transmitHandlerThread, Environment.CurrentManagedThreadId);
+                int threadId = Environment.CurrentManagedThreadId;
+                _transmitHandlers.AddOrUpdate(threadId, 1, (_, depth) => depth + 1);
                 try
                 {
                     FrameTransmitted?.Invoke(link, transmitted);
                 }
                 finally
                 {
-                    Volatile.Write(ref _transmitHandlerThread, 0);
+                    if (_transmitHandlers.AddOrUpdate(threadId, 0, (_, depth) => depth - 1) <= 0)
+                    {
+                        _transmitHandlers.TryRemove(threadId, out _);
+                    }
                 }
             }
         }
@@ -549,7 +567,8 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         bool onDeliveryThread =
             Environment.CurrentManagedThreadId == Volatile.Read(ref _deliveryHandlerThread);
         bool onTransmitThread =
-            Environment.CurrentManagedThreadId == Volatile.Read(ref _transmitHandlerThread);
+            _transmitHandlers.TryGetValue(Environment.CurrentManagedThreadId, out int transmitDepth)
+            && transmitDepth > 0;
         bool onLogThread =
             Environment.CurrentManagedThreadId == Volatile.Read(ref _logHandlerThread);
 
