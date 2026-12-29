@@ -23,7 +23,7 @@ namespace PdnQso.Link.Tait;
 /// than made up.
 /// </para>
 /// </remarks>
-public sealed class TaitStation : IStation, IAirTimeSource
+public sealed class TaitStation : IStation, IAirTimeSource, IStationFrameLimit
 {
     private readonly StationOptions _options;
     private readonly ITaitLink _link;

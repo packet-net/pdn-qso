@@ -15,7 +15,7 @@ namespace PdnQso.Link.Mhi;
 /// <see cref="IModem"/>, so <see cref="Modem"/> is null and Perf uses
 /// <see cref="EstimateAirTime"/>.
 /// </remarks>
-public sealed class MhiStation : IStation, IAirTimeSource
+public sealed class MhiStation : IStation, IAirTimeSource, IStationFrameLimit
 {
     private readonly StationOptions _options;
     private readonly IPacketModem _modem;

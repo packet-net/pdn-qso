@@ -1,4 +1,5 @@
 using M0LTE.Radio.Audio;
+using Packet.SoundModem.Channel;
 using PdnQso.Link.Devices;
 
 namespace PdnQso.Link.Audio;
@@ -29,7 +30,7 @@ namespace PdnQso.Link.Audio;
 /// <c>finally</c>: an exception on the way out must never leave a transmitter keyed.
 /// </para>
 /// </remarks>
-public sealed class PumpedAudioDevice : IAudioDevice
+public sealed class PumpedAudioDevice : IChannelAudioDevice
 {
     private readonly IAudioInput _input;
     private readonly IAudioOutput? _output;
@@ -44,6 +45,7 @@ public sealed class PumpedAudioDevice : IAudioDevice
     private float[] _transmitScratch = [];
     private Thread? _pump;
     private volatile bool _ptton;
+    private int _channelHosted;
     private bool _disposed;
 
     /// <summary>Builds a device over the three seams pdn-soundmodem's own devices expose.</summary>
@@ -154,6 +156,42 @@ public sealed class PumpedAudioDevice : IAudioDevice
         _pump.Start();
     }
 
+    /// <summary>
+    /// Runs a <see cref="SoundModemChannel"/>'s transmit loop over this device's output and PTT,
+    /// applying the configured output gain and driving the PTT lamp from the channel's key-ups.
+    /// </summary>
+    /// <param name="channel">The channel whose transmitter is being driven.</param>
+    /// <param name="cancellationToken">Stops the loop; it unkeys before returning.</param>
+    /// <exception cref="InvalidOperationException">The device is receive only, or already hosts a
+    /// channel transmitter.</exception>
+    /// <exception cref="ArgumentException">The channel runs at a different rate from this device.</exception>
+    public Task RunTransmitterAsync(
+        SoundModemChannel channel, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_output is not IAudioOutput output)
+        {
+            throw new InvalidOperationException(
+                $"'{Name}' is a receive-only device - this station cannot transmit");
+        }
+
+        if (channel.SampleRate != SampleRate)
+        {
+            throw new ArgumentException(
+                $"the channel runs at {channel.SampleRate} Hz and '{Name}' at {SampleRate} Hz",
+                nameof(channel));
+        }
+
+        if (Interlocked.Exchange(ref _channelHosted, 1) != 0)
+        {
+            throw new InvalidOperationException($"'{Name}' is already running a channel transmitter");
+        }
+
+        var gained = new GainedAudioOutput(output, _outputGain);
+        return channel.RunTransmitterAsync(gained, new LampPtt(this), cancellationToken);
+    }
+
     /// <inheritdoc />
     public async Task TransmitAsync(
         ReadOnlyMemory<float> samples, CancellationToken cancellationToken = default)
@@ -163,6 +201,12 @@ public sealed class PumpedAudioDevice : IAudioDevice
         {
             throw new InvalidOperationException(
                 $"'{Name}' is a receive-only device - this station cannot transmit");
+        }
+
+        if (Volatile.Read(ref _channelHosted) != 0)
+        {
+            throw new InvalidOperationException(
+                $"'{Name}' is running a channel transmitter - it cannot also send a single burst");
         }
 
         // One keyup at a time even if two callers race here: two bursts interleaved into one
@@ -210,7 +254,6 @@ public sealed class PumpedAudioDevice : IAudioDevice
         {
             if (_ptton)
             {
-                _ptt?.Unkey();
                 SetPtt(false);
             }
         }
@@ -297,6 +340,46 @@ public sealed class PumpedAudioDevice : IAudioDevice
                 _faulted?.Invoke(e);
             }
         }
+    }
+
+    /// <summary>Applies the device's transmit gain to a channel's audio output.</summary>
+    private sealed class GainedAudioOutput(IAudioOutput inner, float gain) : IAudioOutput
+    {
+        private float[] _scratch = [];
+
+        public int SampleRate => inner.SampleRate;
+
+        public void Write(ReadOnlySpan<float> samples)
+        {
+            if (gain == 1.0f)
+            {
+                inner.Write(samples);
+                return;
+            }
+
+            if (_scratch.Length < samples.Length)
+            {
+                _scratch = new float[samples.Length];
+            }
+
+            Span<float> scaled = _scratch.AsSpan(0, samples.Length);
+            for (int i = 0; i < samples.Length; i++)
+            {
+                scaled[i] = samples[i] * gain;
+            }
+
+            inner.Write(scaled);
+        }
+
+        public void Drain() => inner.Drain();
+    }
+
+    /// <summary>Drives the device's PTT line and lamp from the channel's key-ups.</summary>
+    private sealed class LampPtt(PumpedAudioDevice device) : IPttControl
+    {
+        public void Key() => device.SetPtt(true);
+
+        public void Unkey() => device.SetPtt(false);
     }
 
     private void SetPtt(bool value)
