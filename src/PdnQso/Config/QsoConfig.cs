@@ -485,9 +485,10 @@ public sealed record QsoConfig
         }
 
         if (!double.IsFinite(InputGain) || !double.IsFinite(OutputGain)
+            || !float.IsFinite((float)InputGain) || !float.IsFinite((float)OutputGain)
             || InputGain <= 0 || OutputGain <= 0)
         {
-            problems.Add("Gain: a gain has to be finite and above zero; zero is silence.");
+            problems.Add("Gain: a gain has to be finite and representable in single precision, and above zero; zero is silence.");
         }
 
         if (CaptureRateHz <= 0)

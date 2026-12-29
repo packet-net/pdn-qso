@@ -16,4 +16,16 @@ public class SettingsDialogLayoutTests
         SettingsDialog.SecondColumn.Should().BeGreaterThan(
             SettingsDialog.LabelWidth + SettingsDialog.FieldWidth + 1);
     }
+
+    [Fact]
+    public void The_Settings_Number_Parser_Rejects_Non_Finite_Values()
+    {
+        SettingsDialog.TryParseFinite("1500", out double value).Should().BeTrue();
+        value.Should().Be(1500);
+        foreach (string bad in new[] { "NaN", "Infinity", "-Infinity", "abc" })
+        {
+            SettingsDialog.TryParseFinite(bad, out value).Should().BeFalse(bad);
+            value.Should().Be(0);
+        }
+    }
 }

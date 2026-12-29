@@ -112,6 +112,19 @@ public class HeadlessSessionTests
     }
 
     [Fact]
+    public async Task A_Chat_Line_Longer_Than_The_Modes_Limit_Is_Refused_With_Exit_Two()
+    {
+        await using var rig = new Rig();
+
+        int code = await rig.Asking().RunAsync(
+            new HeadlessCommand(HeadlessAction.Chat) { Text = new string('x', 200) },
+            CancellationToken.None);
+
+        code.Should().Be(2);
+        rig.AskerOutput.ToString().Should().Contain("allows 105");
+    }
+
+    [Fact]
     public async Task A_Stream_Payload_Below_The_Sequence_Header_Is_Refused_With_Exit_Two()
     {
         await using var rig = new Rig();

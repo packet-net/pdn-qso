@@ -530,18 +530,26 @@ public class OfdmFmStationTests
         var device = new FakeDevice
         {
             StartThrows = true,
-            Transmitter = async token =>
+            Transmitter = token =>
             {
                 transmitterStarted.TrySetResult();
-                try
-                {
-                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
-                }
-                catch (OperationCanceledException)
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Cancel()
                 {
                     transmitterStopped.TrySetResult();
-                    throw;
+                    done.TrySetCanceled(token);
                 }
+
+                if (token.IsCancellationRequested)
+                {
+                    Cancel();
+                }
+                else
+                {
+                    token.Register(Cancel);
+                }
+
+                return done.Task;
             },
         };
         var modem = new FakeModem();
@@ -559,6 +567,27 @@ public class OfdmFmStationTests
         await send.Should().ThrowAsync<InvalidOperationException>().WithMessage("*failed to start*");
         start.Should().Throw<InvalidOperationException>().WithMessage("*cannot be restarted*");
 
+        await station.DisposeAsync();
+        device.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_start_failure_faults_a_send_that_was_already_registered()
+    {
+        var device = new FakeDevice { StartThrows = true };
+        var modem = new FakeModem { AutoTransmit = false };
+        var station = new OfdmFmStation(
+            Options(), device, modem,
+            new SoundModemChannel(OfdmFmStation.SampleRate, new VirtualClock(), randomSeed: 1),
+            timeProvider: new VirtualClock());
+        Task send = station.SendAsync(station.Frame(LinkFrameType.Hello, 1));
+        modem.Sent.Should().ContainSingle();
+
+        Action start = station.Start;
+        start.Should().Throw<IOException>();
+        await FluentActions.Awaiting(() => send).Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*failed to start*");
+        station.CanTransmit.Should().BeFalse();
         await station.DisposeAsync();
         device.Disposed.Should().BeTrue();
     }
@@ -582,11 +611,17 @@ public class OfdmFmStationTests
 
         Task first = Task.Run(() => station.SendAsync(station.Frame(LinkFrameType.Chat, 1, "one"u8)));
         await firstEntered.Task;
-        Task second = station.SendAsync(station.Frame(LinkFrameType.Chat, 2, "two"u8));
-        await second;
-        releaseFirst.Set();
-        await first;
+        try
+        {
+            Task second = station.SendAsync(station.Frame(LinkFrameType.Chat, 2, "two"u8));
+            await second;
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
 
+        await first;
         device.Disposed.Should().BeTrue();
     }
 

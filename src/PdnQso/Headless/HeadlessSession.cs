@@ -177,10 +177,41 @@ public sealed class HeadlessSession
 
     private async Task<int> ChatAsync(HeadlessCommand command, CancellationToken cancellationToken)
     {
-        await using var chat = new ChatSession(_station, _config.ToChatOptions(), _time);
+        ChatOptions options = _config.ToChatOptions();
+        string text = ChatPayload.Sanitise(command.Text ?? "");
+        int bytes = System.Text.Encoding.UTF8.GetByteCount(text);
+        if (text.Length == 0)
+        {
+            Say("chat: an empty line is not a message");
+            return 2;
+        }
+
+        if (bytes > options.MaxTextBytes)
+        {
+            Say($"chat: the line is {bytes} bytes and {_station.Mode} allows {options.MaxTextBytes} per line");
+            return 2;
+        }
+
+        if (!_station.CanTransmit)
+        {
+            Say($"chat: {_station.Mode} is receive only on {_station.DeviceName}");
+            return 2;
+        }
+
+        await using var chat = new ChatSession(_station, options, _time);
         Chat = chat;
         chat.Start();
-        ChatDelivery delivery = await chat.SendAsync(command.Text ?? "", cancellationToken).ConfigureAwait(false);
+        ChatDelivery delivery;
+        try
+        {
+            delivery = await chat.SendAsync(text, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        {
+            Say($"chat: {e.Message}");
+            return 2;
+        }
+
         Say(delivery.IsDelivered
             ? string.Create(
                 CultureInfo.InvariantCulture,

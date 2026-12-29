@@ -340,14 +340,16 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
         catch
         {
+            _rolledBack = true;
             _device.SamplesReceived -= OnSamples;
             _transmitterStop.Cancel();
+            FailPendingSends(new InvalidOperationException(
+                "the OFDM-FM station failed to start and cannot transmit; dispose it and build another"));
             _received.Writer.TryComplete();
             _logs.Writer.TryComplete();
             WaitFinished(_transmitter);
             WaitFinished(_delivery);
             WaitFinished(_logPump);
-            _rolledBack = true;
             throw;
         }
     }
@@ -807,11 +809,11 @@ public sealed class OfdmFmStation : IStation, IAirTimeSource, IStationFrameLimit
         }
     }
 
-    private static void WaitFinished(Task task)
+    private void WaitFinished(Task task)
     {
         try
         {
-            task.Wait(TimeSpan.FromSeconds(2));
+            task.WaitAsync(TimeSpan.FromSeconds(2), _time).GetAwaiter().GetResult();
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {

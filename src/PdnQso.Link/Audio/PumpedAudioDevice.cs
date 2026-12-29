@@ -48,7 +48,8 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
     private readonly Queue<bool> _pttEvents = new();
     private readonly TimeSpan _stopTimeout;
     private float[] _transmitScratch = [];
-    private bool _publishingPtt;
+    private Thread? _pttPublisher;
+    private bool _pttPublishStop;
     private bool _resourcesReleased;
     private bool _disposePending;
     private Thread? _pump;
@@ -254,25 +255,31 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
         }
         finally
         {
-            release.Dispose();
-            lock (_modeGate)
+            try
             {
-                if (ReferenceEquals(_channelLoop, loop))
-                {
-                    _channelHosted = false;
-                    _channelLoop = null;
-                    _channelStop = null;
-                }
-
-                if (ReferenceEquals(_channelFinished, finished))
-                {
-                    _channelFinished = null;
-                }
+                release.Dispose();
+                linked.Dispose();
             }
+            finally
+            {
+                lock (_modeGate)
+                {
+                    if (ReferenceEquals(_channelLoop, loop))
+                    {
+                        _channelHosted = false;
+                        _channelLoop = null;
+                        _channelStop = null;
+                    }
 
-            finished.TrySetResult();
-            linked.Dispose();
-            ReleaseResourcesIfReady();
+                    if (ReferenceEquals(_channelFinished, finished))
+                    {
+                        _channelFinished = null;
+                    }
+                }
+
+                finished.TrySetResult();
+                ReleaseResourcesIfReady();
+            }
         }
     }
 
@@ -413,6 +420,20 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
 
         _stopping.Cancel();
 
+        // Release hardware PTT at once, before waiting for a stalled write; resource cleanup
+        // still waits so an active output is never closed from underneath its writer.
+        try
+        {
+            if (_ptton)
+            {
+                SetPtt(false);
+            }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            ReportFault(e);
+        }
+
         if (channelLoop is not null)
         {
             try
@@ -451,21 +472,6 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
             {
                 ReportFault(e);
             }
-        }
-
-        // A transmitter left keyed by a crash is the one failure a station must never have, so
-        // the line is dropped before anything else is closed. A failed unkey is reported and the
-        // following closes still run.
-        try
-        {
-            if (_ptton)
-            {
-                SetPtt(false);
-            }
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            ReportFault(e);
         }
 
         _pump?.Join(_stopTimeout);
@@ -544,6 +550,12 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                     }
                     finally
                     {
+                        lock (_pttEventGate)
+                        {
+                            _pttPublishStop = true;
+                            Monitor.PulseAll(_pttEventGate);
+                        }
+
                         _stopping.Dispose();
                         _keyed.Dispose();
                     }
@@ -679,31 +691,47 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                 _ptt?.Unkey();
                 _ptton = false;
             }
-        }
 
-        lock (_pttEventGate)
-        {
-            _pttEvents.Enqueue(value);
-            if (_publishingPtt)
-            {
-                return;
-            }
-
-            _publishingPtt = true;
-        }
-
-        while (true)
-        {
-            bool next;
+            // Hardware state and notification are ordered under the same lock; the dedicated
+            // publisher below delivers them in that order and never blocks this PTT path.
             lock (_pttEventGate)
             {
-                if (_pttEvents.Count == 0)
+                _pttEvents.Enqueue(value);
+                if (_pttPublisher is null)
                 {
-                    _publishingPtt = false;
-                    return;
+                    _pttPublisher = new Thread(PttPublishLoop)
+                    {
+                        IsBackground = true,
+                        Name = $"pdn-qso ptt {Name}",
+                    };
+                    _pttPublisher.Start();
+                }
+                else
+                {
+                    Monitor.Pulse(_pttEventGate);
+                }
+            }
+        }
+    }
+
+    private void PttPublishLoop()
+    {
+        while (true)
+        {
+            bool value;
+            lock (_pttEventGate)
+            {
+                while (_pttEvents.Count == 0)
+                {
+                    if (_pttPublishStop)
+                    {
+                        return;
+                    }
+
+                    Monitor.Wait(_pttEventGate);
                 }
 
-                next = _pttEvents.Dequeue();
+                value = _pttEvents.Dequeue();
             }
 
             Action<bool>? handlers = PttChanged;
@@ -712,15 +740,11 @@ public sealed class PumpedAudioDevice : IChannelAudioDevice
                 continue;
             }
 
-            // A status-lamp subscriber must never keep the PTT path from unkeying or tear the
-            // capture pump down; report its failure and continue with the other subscribers. The
-            // PTT lock is not held here, and a separate publisher drains events in order so a
-            // blocked subscriber cannot reorder a later unkey past an earlier key.
             foreach (Delegate subscriber in handlers.GetInvocationList())
             {
                 try
                 {
-                    ((Action<bool>)subscriber)(next);
+                    ((Action<bool>)subscriber)(value);
                 }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {

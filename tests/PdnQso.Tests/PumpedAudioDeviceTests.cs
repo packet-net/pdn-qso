@@ -206,7 +206,8 @@ public class PumpedAudioDeviceTests
     public async Task Disposing_waits_for_an_active_single_burst_before_closing_the_output()
     {
         var output = new BlockingOutput();
-        var ptt = new RecordingPtt();
+        var unkeyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ptt = new SignalPtt(unkeyed);
         using var device = new PumpedAudioDevice(
             "test", new SilenceInput(), output, ptt, NoPowerControl.Instance, blockSamples: 4,
             stopTimeout: TimeSpan.FromMinutes(10));
@@ -215,18 +216,17 @@ public class PumpedAudioDeviceTests
         try
         {
             Task dispose = Task.Run(device.Dispose);
+            await unkeyed.Task;
             await Task.Yield();
             dispose.IsCompleted.Should().BeFalse("dispose waits for the active burst");
             output.Disposed.Should().BeFalse();
-            device.Ptt.Should().BeTrue("the transmitter stays keyed while its audio is going out");
+            device.Ptt.Should().BeFalse("hardware PTT is released at once on disposal");
 
             output.Release.Set();
             await send;
             await dispose;
             output.Disposed.Should().BeTrue();
             output.DisposedWhileWriting.Should().BeFalse();
-            device.Ptt.Should().BeFalse();
-            ptt.Calls.Should().Equal(["key", "unkey"]);
         }
         finally
         {
@@ -300,14 +300,21 @@ public class PumpedAudioDeviceTests
             TaskContinuationOptions.OnlyOnFaulted,
             TaskScheduler.Default);
         await keyedEntered.Task;
+        try
+        {
+            Task dispose = Task.Run(device.Dispose);
+            await unkeyed.Task;
+            releaseKeyed.Set();
+            await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
+            await dispose;
+            device.Ptt.Should().BeFalse();
+        }
+        finally
+        {
+            releaseKeyed.Set();
+        }
 
-        Task dispose = Task.Run(device.Dispose);
-        await unkeyed.Task;
-        releaseKeyed.Set();
-        await FluentActions.Awaiting(() => loop).Should().ThrowAsync<OperationCanceledException>();
-        await dispose;
         await withdraw.CancelAsync();
-        device.Ptt.Should().BeFalse();
         lock (seen)
         {
             seen.Should().Equal([true, false], "notifications stay in the order of the PTT edges");

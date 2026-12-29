@@ -209,6 +209,15 @@ public class QsoConfigTests : IDisposable
     }
 
     [Fact]
+    public void A_Gain_Too_Large_For_Single_Precision_Is_Refused()
+    {
+        (Good() with { InputGain = 1e300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+        (Good() with { OutputGain = 1e300 }).Validate()
+            .Should().Contain(p => p.StartsWith("Gain:", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Everything_Wrong_Is_Listed_At_Once_Rather_Than_One_Thing_At_A_Time()
     {
         IReadOnlyList<string> problems = (Good() with

@@ -31,6 +31,19 @@ public static class SettingsDialog
     internal static readonly string FooterText =
         "Blank = default. Device, mode or centre changes restart.";
 
+    internal static bool TryParseFinite(string? text, out double value)
+    {
+        if (double.TryParse(
+                text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+            && double.IsFinite(value))
+        {
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
     /// <summary>Checks the fixed two-column form against the 80x24 terminal it must fit.</summary>
     internal static bool FitsStandardTerminal(out string? problem)
     {
@@ -347,8 +360,7 @@ public static class SettingsDialog
                 return null;
             }
 
-            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-                && double.IsFinite(value))
+            if (TryParseFinite(text, out double value))
             {
                 return value;
             }
@@ -360,8 +372,7 @@ public static class SettingsDialog
         private static double Double(TextField field, string name, double fallback, List<string> bad)
         {
             string text = field.Text.Trim();
-            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-                && double.IsFinite(value))
+            if (TryParseFinite(text, out double value))
             {
                 return value;
             }
