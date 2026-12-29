@@ -18,6 +18,15 @@ public class SettingsDialogLayoutTests
     }
 
     [Fact]
+    public void The_Key_Hints_Fit_The_80_Column_Window_And_Name_Listen()
+    {
+        string hints = MainWindow.KeyHints();
+        hints.Length.Should().BeLessThanOrEqualTo(78);
+        hints.ToCharArray().Should().OnlyContain(c => c >= 0x20 && c <= 0x7E);
+        hints.Should().Contain("F7 Listen");
+    }
+
+    [Fact]
     public void The_Settings_Number_Parser_Rejects_Non_Finite_Values()
     {
         SettingsDialog.TryParseFinite("1500", out double value).Should().BeTrue();

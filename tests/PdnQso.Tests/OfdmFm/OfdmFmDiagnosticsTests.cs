@@ -48,6 +48,25 @@ public class OfdmFmDiagnosticsTests
     }
 
     [Fact]
+    public void Stopping_Diagnostics_Drops_Trace_And_Link_State_Lines_Racing_Teardown()
+    {
+        var clock = new VirtualClock();
+        var lines = new List<string>();
+        var diagnostics = new OfdmFmDiagnostics(lines.Add, clock);
+        diagnostics.Stop();
+
+        diagnostics.Trace(Trace(TraceLevel.Flow, "flow after stop"));
+        diagnostics.LinkState(new LinkStateEvent(
+            LinkAddress.FromAscii("G0OLD-1"), Located: true, Format: 1,
+            RateBitsPerSecond: 12_000, RecommendedRateBitsPerSecond: null,
+            DatagramRoom: 200, LinkKnowledge.Report, AgeSeconds: 5, Gone: false,
+            BurstRoom: 0, ReplyWaitTypicalSeconds: null, ReplyWaitUpperSeconds: null,
+            PathState: LinkPathState.Up));
+
+        lines.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Link_States_Format_Rate_Direction_Room_And_Path()
     {
         var clock = new VirtualClock();

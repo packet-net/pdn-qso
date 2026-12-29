@@ -16,6 +16,7 @@ public sealed class RxAudioMonitor : IDisposable
     private readonly float[] _ring;
     private readonly int _chunk;
     private readonly Thread _thread;
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _head;
     private int _count;
     private float _gain = 1f;
@@ -32,11 +33,14 @@ public sealed class RxAudioMonitor : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(sampleRate, 8000);
         _output = output;
         _faulted = faulted;
-        _ring = new float[Math.Max(1, sampleRate / 2)];
+        _ring = new float[Math.Max(1, sampleRate / 5)];
         _chunk = Math.Max(1, sampleRate / 50);
         _thread = new Thread(Run) { IsBackground = true, Name = "rx-monitor" };
         _thread.Start();
     }
+
+    /// <summary>Completes once the writer thread has exited and the output has been closed.</summary>
+    public Task Closed => _closed.Task;
 
     /// <summary>The software gain in dB, never above 0.</summary>
     public double VolumeDb
@@ -110,6 +114,10 @@ public sealed class RxAudioMonitor : IDisposable
     }
 
     /// <inheritdoc />
+    /// <remarks>Signals the writer thread and waits briefly for it to leave any write and close
+    /// the output itself; closing an ALSA PCM concurrently with a write is undefined. A write
+    /// that is still blocked after the bound keeps ownership of the output, which is closed when
+    /// it returns (see <see cref="Closed"/>).</remarks>
     public void Dispose()
     {
         lock (_gate)
@@ -124,18 +132,7 @@ public sealed class RxAudioMonitor : IDisposable
             Monitor.PulseAll(_gate);
         }
 
-        bool outputDisposed = false;
-        if (!_thread.Join(TimeSpan.FromSeconds(1)))
-        {
-            DisposeOutput();
-            outputDisposed = true;
-            _thread.Join(TimeSpan.FromSeconds(1));
-        }
-
-        if (!outputDisposed)
-        {
-            DisposeOutput();
-        }
+        _thread.Join(TimeSpan.FromMilliseconds(200));
     }
 
     private void DisposeOutput()
@@ -152,71 +149,78 @@ public sealed class RxAudioMonitor : IDisposable
     private void Run()
     {
         var chunk = new float[_chunk];
-        while (true)
+        try
         {
-            lock (_gate)
-            {
-                while (!_stopping && (_muted || _count < _chunk))
-                {
-                    Monitor.Wait(_gate, 100);
-                }
-
-                if (_stopping)
-                {
-                    return;
-                }
-
-                if (_muted)
-                {
-                    continue;
-                }
-
-                int first = Math.Min(_chunk, Math.Min(_count, _ring.Length - _head));
-                Array.Copy(_ring, _head, chunk, 0, first);
-                if (first < _chunk)
-                {
-                    Array.Copy(_ring, 0, chunk, first, _chunk - first);
-                }
-
-                _head = (_head + _chunk) % _ring.Length;
-                _count -= _chunk;
-            }
-
-            float gain = Volatile.Read(ref _gain);
-            if (gain != 1f)
-            {
-                for (int i = 0; i < chunk.Length; i++)
-                {
-                    chunk[i] *= gain;
-                }
-            }
-
-            try
-            {
-                _output.Write(chunk);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
+            while (true)
             {
                 lock (_gate)
                 {
-                    if (_stopping || _disposed)
+                    while (!_stopping && (_muted || _count < _chunk))
+                    {
+                        Monitor.Wait(_gate, 100);
+                    }
+
+                    if (_stopping)
                     {
                         return;
                     }
 
-                    _stopping = true;
+                    if (_muted)
+                    {
+                        continue;
+                    }
+
+                    int first = Math.Min(_chunk, Math.Min(_count, _ring.Length - _head));
+                    Array.Copy(_ring, _head, chunk, 0, first);
+                    if (first < _chunk)
+                    {
+                        Array.Copy(_ring, 0, chunk, first, _chunk - first);
+                    }
+
+                    _head = (_head + _chunk) % _ring.Length;
+                    _count -= _chunk;
                 }
 
+                float gain = Volatile.Read(ref _gain);
+                if (gain != 1f)
+                {
+                    for (int i = 0; i < chunk.Length; i++)
+                    {
+                        chunk[i] *= gain;
+                    }
+                }
+
+                _output.Write(chunk);
+            }
+        }
+        catch (Exception ex)
+        {
+            bool report;
+            lock (_gate)
+            {
+                report = !_stopping && !_disposed;
+                if (report)
+                {
+                    _stopping = true;
+                }
+            }
+
+            if (report)
+            {
                 try
                 {
                     _faulted?.Invoke(ex);
                 }
                 catch (Exception)
                 {
+                    // A fault reporter's own failure must not kill the process from this thread.
                 }
-
-                return;
             }
+        }
+        finally
+        {
+            DisposeOutput();
+            _closed.TrySetResult();
         }
     }
 }

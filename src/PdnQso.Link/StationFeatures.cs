@@ -52,4 +52,10 @@ public interface IReceiveAudioFeature
     /// keep it, and return promptly.
     /// </summary>
     event Action<ReadOnlyMemory<float>>? ReceiveAudio;
+
+    /// <summary>
+    /// Raised immediately when the station keys up or drops, so a listener can mute and flush
+    /// on the edge rather than waiting for its next poll.
+    /// </summary>
+    event Action<bool>? TransmittingChanged;
 }

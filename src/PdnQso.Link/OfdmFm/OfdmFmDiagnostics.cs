@@ -20,9 +20,18 @@ internal sealed class OfdmFmDiagnostics(Action<string> emit, TimeProvider time)
     private double _traceTokens = TraceBurst;
     private DateTimeOffset _traceRefilled = time.GetUtcNow();
     private int _traceSuppressed;
+    private volatile bool _stopped;
+
+    /// <summary>Stops all diagnostic output: events racing station teardown are dropped.</summary>
+    public void Stop() => _stopped = true;
 
     public void Trace(TraceEvent line)
     {
+        if (_stopped)
+        {
+            return;
+        }
+
         if (line.Level == TraceLevel.Flow)
         {
             FlushSuppressed();
@@ -66,7 +75,7 @@ internal sealed class OfdmFmDiagnostics(Action<string> emit, TimeProvider time)
 
     public void LinkState(LinkStateEvent e)
     {
-        if (e.Address.IsEveryone || e.Address.IsKeyOnly || e.Address.Bytes.IsEmpty)
+        if (_stopped || e.Address.IsEveryone || e.Address.IsKeyOnly || e.Address.Bytes.IsEmpty)
         {
             return;
         }
@@ -134,6 +143,11 @@ internal sealed class OfdmFmDiagnostics(Action<string> emit, TimeProvider time)
 
     private void Emit(string text)
     {
+        if (_stopped)
+        {
+            return;
+        }
+
         try
         {
             emit(text);

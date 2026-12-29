@@ -14,6 +14,8 @@ namespace PdnQso.Ui;
 /// <param name="LastSnrDb">The SNR of the last frame heard, or null before there is one.</param>
 /// <param name="Correspondent">Who we are working, or null before anyone has said hello.</param>
 /// <param name="MonitorOnly">True when the transmitter is locked out for this session.</param>
+/// <param name="CarrierSource">The active carrier source label (<c>AUDIO</c> or <c>RADIO</c>), or null to omit it.</param>
+/// <param name="CarrierRssiDbm">The radio's latest RSSI in dBm, when a radio reports one.</param>
 public readonly record struct StatusSnapshot(
     string Device,
     string Mode,

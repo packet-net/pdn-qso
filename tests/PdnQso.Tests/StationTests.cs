@@ -67,6 +67,29 @@ public class StationTests
     }
 
     [Fact]
+    public async Task Ptt_Edges_Are_Announced_For_Immediate_Rx_Monitor_Muting()
+    {
+        using AudioLink link = AudioLink.Create(Mode);
+        await using var a = new Station(Options("M0LTE-7"), link.DeviceA, link.ModemA, OpenBusyGate.Instance);
+        var edges = new List<bool>();
+        var edgesDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.TransmittingChanged += keyed =>
+        {
+            edges.Add(keyed);
+            if (edges.Count == 2)
+            {
+                edgesDone.TrySetResult();
+            }
+        };
+        a.Start();
+
+        await a.SendAsync(a.Frame(LinkFrameType.Hello, 1));
+        await edgesDone.Task;
+
+        edges.Should().Equal([true, false]);
+    }
+
+    [Fact]
     public async Task Both_Ends_Can_Send_To_Each_Other()
     {
         using AudioLink link = AudioLink.Create(Mode);

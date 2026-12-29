@@ -152,6 +152,7 @@ public sealed class StationHost : IAsyncDisposable
             }
 
             _device = opened;
+            LinkStation? built = null;
 
             try
             {
@@ -159,22 +160,30 @@ public sealed class StationHost : IAsyncDisposable
                     ? FrameLogWriter.Open(logPath)
                     : null;
 
-                LinkStation station = LinkStation.Create(
+                built = LinkStation.Create(
                     config.ToStationOptions(), opened, config.Mode, config.ToModemOptions(), _frameLog,
                     _time, config.CarrierSense, Note);
-                _station = station;
-                station.Start();
+                _station = built;
+                built.Start();
             }
             catch
             {
-                opened.Dispose();
-                _device = null;
-                if (_frameLog is not null)
+                _station = null;
+                if (built is not null)
                 {
-                    await _frameLog.DisposeAsync().ConfigureAwait(false);
-                    _frameLog = null;
+                    await built.DisposeAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    opened.Dispose();
+                    if (_frameLog is not null)
+                    {
+                        await _frameLog.DisposeAsync().ConfigureAwait(false);
+                    }
                 }
 
+                _device = null;
+                _frameLog = null;
                 throw;
             }
 

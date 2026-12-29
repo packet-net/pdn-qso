@@ -52,6 +52,7 @@ public sealed record CarrierSenseSettings
 public static class CarrierSenseSpec
 {
     /// <summary>The compact spelling of <paramref name="settings"/>.</summary>
+    /// <param name="settings">The carrier-sense settings to spell.</param>
     public static string Format(CarrierSenseSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -78,6 +79,9 @@ public static class CarrierSenseSpec
     }
 
     /// <summary>Parses <c>audio</c> or <c>tait[:PORT[,BAUD[,RSSI_DBM]]]</c>.</summary>
+    /// <param name="text">The one-field spelling from the settings dialog.</param>
+    /// <param name="settings">The parsed settings; audio by default.</param>
+    /// <param name="error">Why the text was refused, or null when it parsed.</param>
     public static bool TryParse(
         string? text, out CarrierSenseSettings settings, out string? error)
     {

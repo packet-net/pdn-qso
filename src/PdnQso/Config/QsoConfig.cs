@@ -89,8 +89,12 @@ public sealed record QsoConfig
     public double? Power { get; init; }
 
     /// <summary>Where carrier sense comes from: audio/modem by default, or a Tait radio's
-    /// CCDI control port with its own DCD and RSSI.</summary>
-    public CarrierSenseSettings CarrierSense { get; init; } = new();
+    /// CCDI control port with its own DCD and RSSI. A null in a hand-edited file means audio.</summary>
+    public CarrierSenseSettings CarrierSense
+    {
+        get;
+        init => field = value ?? new CarrierSenseSettings();
+    } = new();
 
     /// <summary>RX monitor listening volume in dB, clamped to -40..0 (never gain).</summary>
     public double RxMonitorDb
@@ -292,6 +296,7 @@ public sealed record QsoConfig
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         AllowTrailingCommas = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
+        Converters = { new JsonStringEnumConverter() },
     };
 
     /// <summary>Reads the config at <paramref name="path"/>, or null if there is not one.</summary>

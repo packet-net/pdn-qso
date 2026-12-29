@@ -173,13 +173,13 @@ public sealed class OfdmFmStation :
             TimeProvider time = timeProvider ?? TimeProvider.System;
             string identity = BaseCallsign(options.Callsign);
             var audioCarrier = new FmShapeBusyDetector(SampleRate);
-            if (carrierSense?.Kind == CarrierSenseKind.TaitCcdi)
+            if (carrierSense?.Kind == CarrierSenseKind.TaitCcdi
+                && !string.IsNullOrWhiteSpace(carrierSense.TaitPort))
             {
                 radioCarrier = RadioCarrier.Open(carrierSense, QueueLog, audioCarrier, time);
             }
 
-            IChannelBusySource busySource =
-                radioCarrier is { Opened: true } ? radioCarrier : audioCarrier;
+            IChannelBusySource busySource = CarrierSourceFor(radioCarrier, audioCarrier);
             var channel = new SoundModemChannel(
                 SampleRate, time, channelBusySource: busySource, audioFallback: false);
             var diagnostics = new OfdmFmDiagnostics(
@@ -312,6 +312,12 @@ public sealed class OfdmFmStation :
     public static bool IsMode(string? mode) =>
         string.Equals(mode?.Trim(), ModeName, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The carrier source the channel is built with: the radio's own busy verdict
+    /// only, so OFDM-FM never mistakes the audio fallback for a radio indication; the audio
+    /// detector otherwise.</summary>
+    internal static IChannelBusySource CarrierSourceFor(RadioCarrier? radio, IChannelBusySource audio) =>
+        radio is { Opened: true } ? radio.RadioOnly : audio;
+
     /// <inheritdoc />
     public string Callsign { get; private set; } = "";
 
@@ -394,6 +400,9 @@ public sealed class OfdmFmStation :
     public event Action<ReadOnlyMemory<float>>? ReceiveAudio;
 
     /// <inheritdoc />
+    public event Action<bool>? TransmittingChanged;
+
+    /// <inheritdoc />
     public bool Transmitting => _device.Ptt;
 
     /// <inheritdoc />
@@ -430,6 +439,7 @@ public sealed class OfdmFmStation :
         }
 
         _device.SamplesReceived += OnSamples;
+        _device.PttChanged += OnDevicePttChanged;
         _delivery = DeliveryLoopAsync();
         try
         {
@@ -452,6 +462,7 @@ public sealed class OfdmFmStation :
             RollBackStart(new InvalidOperationException(
                 "the OFDM-FM station failed to start and cannot transmit; dispose it and build another"));
             _device.SamplesReceived -= OnSamples;
+            _device.PttChanged -= OnDevicePttChanged;
             _transmitterStop.Cancel();
             _received.Writer.TryComplete();
             _logs.Writer.TryComplete();
@@ -705,6 +716,8 @@ public sealed class OfdmFmStation :
         }
 
         _device.SamplesReceived -= OnSamples;
+        _device.PttChanged -= OnDevicePttChanged;
+        _diagnostics?.Stop();
         await _transmitterStop.CancelAsync().ConfigureAwait(false);
         await StopTransmitterAsync().ConfigureAwait(false);
 
@@ -1080,6 +1093,27 @@ public sealed class OfdmFmStation :
         }
     }
 
+    private void OnDevicePttChanged(bool keyed)
+    {
+        Action<bool>? handlers = TransmittingChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Delegate subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<bool>)subscriber)(keyed);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                _ = e;
+            }
+        }
+    }
+
     private void OnSamples(float[] samples)
     {
         if (_disposed)
@@ -1215,6 +1249,11 @@ public sealed class OfdmFmStation :
 
     private void OnModemLinkState(LinkStateEvent e)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         if (e.RateBitsPerSecond is double rate && rate > 0)
         {
             lock (_waitingLock)

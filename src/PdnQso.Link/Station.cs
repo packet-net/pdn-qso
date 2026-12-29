@@ -95,22 +95,27 @@ public sealed class Station : IStation, ICarrierSenseFeature, IReceiveAudioFeatu
         _modem = modem;
         _frameLog = frameLog;
         _time = timeProvider ?? TimeProvider.System;
+
+        // Validated here rather than at the first send, so a bad callsign is a start-up error
+        // and not a surprise thirty minutes into a QSO. Before the radio is opened, so a
+        // constructor failure cannot leave a carrier loop and serial port running.
+        Callsign = new LinkFrame(options.Callsign, LinkFrameType.Hello, 0).Source;
+
         _carrierSenseSettings = carrierSense ?? new CarrierSenseSettings();
-        if (_carrierSenseSettings.Kind == CarrierSenseKind.TaitCcdi)
+        RadioCarrier? radioCarrier = null;
+        if (_carrierSenseSettings.Kind == CarrierSenseKind.TaitCcdi
+            && !string.IsNullOrWhiteSpace(_carrierSenseSettings.TaitPort))
         {
-            _radioCarrier = RadioCarrier.Open(
+            radioCarrier = RadioCarrier.Open(
                 _carrierSenseSettings, line => log?.Invoke(line),
                 new ModemCarrierSource(modem), _time);
         }
 
+        _radioCarrier = radioCarrier;
         IBusyGate modemGate = new ModemBusyGate(modem);
-        _busy = busy ?? (_radioCarrier is not null
-            ? new RadioBusyGate(_radioCarrier, modemGate)
+        _busy = busy ?? (radioCarrier is not null
+            ? new RadioBusyGate(radioCarrier, modemGate)
             : modemGate);
-
-        // Validated here rather than at the first send, so a bad callsign is a start-up error
-        // and not a surprise thirty minutes into a QSO.
-        Callsign = new LinkFrame(options.Callsign, LinkFrameType.Hello, 0).Source;
     }
 
     /// <summary>
@@ -215,6 +220,9 @@ public sealed class Station : IStation, ICarrierSenseFeature, IReceiveAudioFeatu
     public event Action<ReadOnlyMemory<float>>? ReceiveAudio;
 
     /// <inheritdoc />
+    public event Action<bool>? TransmittingChanged;
+
+    /// <inheritdoc />
     public event Action<LinkFrame, FrameQuality>? FrameReceived;
 
     /// <inheritdoc />
@@ -234,6 +242,7 @@ public sealed class Station : IStation, ICarrierSenseFeature, IReceiveAudioFeatu
 
         _started = true;
         _device.SamplesReceived += OnSamples;
+        _device.PttChanged += OnDevicePttChanged;
         _modem.FrameDecoded += OnFrameDecoded;
         _device.Start();
     }
@@ -313,6 +322,7 @@ public sealed class Station : IStation, ICarrierSenseFeature, IReceiveAudioFeatu
         }
 
         _disposed = true;
+        _device.PttChanged -= OnDevicePttChanged;
         if (_started)
         {
             _device.SamplesReceived -= OnSamples;
@@ -361,6 +371,27 @@ public sealed class Station : IStation, ICarrierSenseFeature, IReceiveAudioFeatu
             }
 
             await Task.Delay(_options.BusyPollInterval, _time, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void OnDevicePttChanged(bool keyed)
+    {
+        Action<bool>? handlers = TransmittingChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Delegate subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<bool>)subscriber)(keyed);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                _ = e;
+            }
         }
     }
 
